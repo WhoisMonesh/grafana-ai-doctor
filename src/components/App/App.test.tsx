@@ -33,9 +33,9 @@ describe('Components/App', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     props = {
-      basename: 'a/whoismatrix-aidoctor-app',
+      basename: 'a/shortpiranha1554-aidoctor-app',
       meta: {
-        id: 'whoismatrix-aidoctor-app',
+        id: 'shortpiranha1554-aidoctor-app',
         name: 'Grafana AI Doctor',
         type: PluginType.app,
         enabled: true,

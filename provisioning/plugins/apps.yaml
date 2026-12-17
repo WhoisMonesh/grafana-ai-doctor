@@ -1,9 +1,9 @@
 apiVersion: 1
 
 apps:
-  - type: 'whoismatrix-aidoctor-app'
+  - type: 'shortpiranha1554-aidoctor-app'
     org_id: 1
-    org_name: 'whoismatrix'
+    org_name: 'shortpiranha1554'
     disabled: false
     jsonData:
       apiUrl: http://default-url.com

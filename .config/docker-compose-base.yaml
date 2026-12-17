@@ -1,7 +1,7 @@
 services:
   grafana:
     user: root
-    container_name: 'whoismatrix-aidoctor-app'
+    container_name: 'shortpiranha1554-aidoctor-app'
 
     build:
       context: .
@@ -20,13 +20,13 @@ services:
     cap_add:
       - SYS_PTRACE
     volumes:
-      - ../dist:/var/lib/grafana/plugins/whoismatrix-aidoctor-app
+      - ../dist:/var/lib/grafana/plugins/shortpiranha1554-aidoctor-app
       - ../provisioning:/etc/grafana/provisioning
-      - ..:/root/whoismatrix-aidoctor-app
+      - ..:/root/shortpiranha1554-aidoctor-app
 
     environment:
       NODE_ENV: development
-      GF_LOG_FILTERS: plugin.whoismatrix-aidoctor-app:debug
+      GF_LOG_FILTERS: plugin.shortpiranha1554-aidoctor-app:debug
       GF_LOG_LEVEL: debug
       GF_DATAPROXY_LOGGING: 1
-      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: whoismatrix-aidoctor-app
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: shortpiranha1554-aidoctor-app

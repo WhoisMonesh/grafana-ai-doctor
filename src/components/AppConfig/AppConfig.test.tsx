@@ -26,7 +26,7 @@ describe('Components/AppConfig', () => {
     const props = {
       plugin: {
         meta: {
-          id: 'whoismatrix-aidoctor-app',
+          id: 'shortpiranha1554-aidoctor-app',
           name: 'Grafana AI Doctor',
           type: PluginType.app,
           enabled: true,

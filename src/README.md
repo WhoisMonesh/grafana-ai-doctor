@@ -1,6 +1,6 @@
 # Grafana AI Doctor
 
-**Grafana AI Doctor** (`whoismatrix-aidoctor-app`) is an AI-powered observability assistant that investigates Grafana dashboards, panels, metrics, logs, traces, data-source health, query failures, and monitoring anomalies. It identifies actual problems from collected telemetry, explains root causes with supporting evidence, and provides read-only remediation and verification queries.
+**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an AI-powered observability assistant that investigates Grafana dashboards, panels, metrics, logs, traces, data-source health, query failures, and monitoring anomalies. It identifies actual problems from collected telemetry, explains root causes with supporting evidence, and provides read-only remediation and verification queries.
 
 ## Features
 

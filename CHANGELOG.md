@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-17)
+
+- Updated plugin ID to `shortpiranha1554-aidoctor-app` to match the registered Grafana Cloud organization.
+
 ## 1.0.1 (2026-12-17)
 
 - Fixed Go backend `golangci-lint` findings (migrated `PluginContext.OrgID` to `PluginContext.Namespace` and checked `req.Body.Close` error).

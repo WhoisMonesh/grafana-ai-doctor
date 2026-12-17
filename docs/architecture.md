@@ -7,7 +7,7 @@ Grafana AI Doctor follows a modular frontend + Go backend Grafana App Plugin arc
 ## Frontend (`src/`)
 
 - `src/module.tsx` & `src/plugin.json`: Registers the root `AppPlugin`, the 10 navigation routes, the Admin `Configuration` page, and Grafana UI extensions (`DashboardPanelMenu`, `DashboardSidebar`, `CommandPalette`, `DataSourceConfigActions`).
-- `src/services/grafana/grafanaApi.ts`: Typed wrappers around Grafana HTTP APIs (`/api/search`, `/api/dashboards/uid/:uid`, `/api/annotations`, `/api/datasources`, `/api/plugins/whoismatrix-aidoctor-app/resources/*`).
+- `src/services/grafana/grafanaApi.ts`: Typed wrappers around Grafana HTTP APIs (`/api/search`, `/api/dashboards/uid/:uid`, `/api/annotations`, `/api/datasources`, `/api/plugins/shortpiranha1554-aidoctor-app/resources/*`).
 - `src/services/datasource/datasourceService.ts`: Executes panel queries via `/api/ds/query` with template variable interpolation (`getTemplateSrv().replace`) and extracts exact `DataFrame` statistics without fabricating missing metrics.
 - `src/services/dashboard/dashboardCollector.ts`: Collects dashboard JSON, variables, annotations, flattened row panels, query execution outcomes, and frames.
 - `src/services/llm/llmService.ts`: Wraps `@grafana/llm` (`llm.enabled()`, `llm.health()`, `llm.streamChatCompletions`, `llm.accumulateContent`) with token budgeting, cancellation, timeouts, prompt-injection delimiters, and structured JSON extraction.
@@ -16,7 +16,7 @@ Grafana AI Doctor follows a modular frontend + Go backend Grafana App Plugin arc
 
 ## Go Backend (`pkg/`)
 
-- `pkg/main.go`: Registers `whoismatrix-aidoctor-app` via `app.Manage`.
+- `pkg/main.go`: Registers `shortpiranha1554-aidoctor-app` via `app.Manage`.
 - `pkg/plugin/security`: Extracts `backend.PluginConfigFromContext` user & org identity, validates identifiers, and scrubs secrets/PII.
 - `pkg/plugin/diagnostics`: Exposes user capability & RBAC readiness.
 - `pkg/plugin/datasource`: Static PromQL/LogQL validation helpers.

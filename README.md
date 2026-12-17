@@ -1,6 +1,6 @@
 # Grafana AI Doctor
 
-**Grafana AI Doctor** (`whoismatrix-aidoctor-app`) is an open-source Grafana App Plugin that provides evidence-backed dashboard diagnostics, panel troubleshooting, statistical anomaly detection, multi-signal telemetry analysis (metrics, logs, traces), and structured 10-step root-cause analysis.
+**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an open-source Grafana App Plugin that provides evidence-backed dashboard diagnostics, panel troubleshooting, statistical anomaly detection, multi-signal telemetry analysis (metrics, logs, traces), and structured 10-step root-cause analysis.
 
 It integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@grafana/llm` for streaming AI synthesis and optional **Grafana MCP** tooling, while remaining fully functional in deterministic mode when LLM or MCP features are disabled or unconfigured.
 
@@ -24,9 +24,9 @@ It integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@gr
 
 ## Installation
 
-1. Download or build `whoismatrix-aidoctor-app-1.0.0.zip`.
-2. Extract it into your Grafana plugins directory (e.g., `/var/lib/grafana/plugins/whoismatrix-aidoctor-app`).
-3. If running an unsigned build in a development environment, allow loading via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=whoismatrix-aidoctor-app`.
+1. Download or build `shortpiranha1554-aidoctor-app-1.0.0.zip`.
+2. Extract it into your Grafana plugins directory (e.g., `/var/lib/grafana/plugins/shortpiranha1554-aidoctor-app`).
+3. If running an unsigned build in a development environment, allow loading via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=shortpiranha1554-aidoctor-app`.
 4. Restart Grafana and enable **Grafana AI Doctor** under **Administration → Plugins**.
 
 ## Configuration

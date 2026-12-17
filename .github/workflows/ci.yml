@@ -202,7 +202,7 @@ jobs:
       - name: Docker logs
         if: ${{ always() && steps.run-tests.outcome == 'failure' }}
         run: |
-          docker logs whoismatrix-aidoctor-app >& grafana-server.log
+          docker logs shortpiranha1554-aidoctor-app >& grafana-server.log
 
       - name: Stop grafana docker
         run: docker compose down

@@ -39,7 +39,7 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 		cfg.RetentionDays = 30
 	}
 
-	storagePath := filepath.Join(os.TempDir(), "whoismatrix-aidoctor-reports.json")
+	storagePath := filepath.Join(os.TempDir(), "shortpiranha1554-aidoctor-reports.json")
 	app := &App{
 		settings: cfg,
 		store:    analysis.NewReportStore(storagePath, cfg.RetentionDays),
