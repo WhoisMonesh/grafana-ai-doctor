@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 (2026-12-17)
+
+- Fixed Go backend `golangci-lint` findings (migrated `PluginContext.OrgID` to `PluginContext.Namespace` and checked `req.Body.Close` error).
+- Set `grafanaDependency` to `>=12.0.0` matching `@grafana/ui` `Combobox` and UI extension compatibility, verified across Grafana 12.0–13.4 and nightly E2E tests.
+- Configured Go `1.27.5` and Node `24` in the GitHub Actions Release workflow.
+
 ## 1.0.0 (2026-12-16)
 
 ### Initial Release
