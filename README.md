@@ -19,7 +19,7 @@ It integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@gr
 
 ## Prerequisites & Compatibility
 
-- **Grafana**: `>= 11.0.0` (tested against Grafana Plugin SDK v13.2.x frontend & `grafana-plugin-sdk-go` v0.303.x backend).
+- **Grafana**: `>= 12.0.0` (E2E verified against Grafana 12.1, 13.1, 13.4, and nightly; built with Grafana Plugin SDK v13.2.x & `grafana-plugin-sdk-go` v0.303.x).
 - **Grafana LLM App** (`grafana-llm-app`): Optional for deterministic diagnostics; required for streaming AI synthesis. Version `>= 0.22.0` required for optional Grafana MCP integration.
 
 ## Installation

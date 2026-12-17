@@ -17,7 +17,7 @@
 
 ## Requirements
 
-- **Grafana**: `>= 11.0.0`
+- **Grafana**: `>= 12.0.0`
 - **Grafana LLM App** (`grafana-llm-app`): Required for streaming AI synthesis (`>= 0.22.0` recommended for optional Grafana MCP tooling). When unavailable or unconfigured, Grafana AI Doctor gracefully degrades to deterministic and statistical diagnostics.
 
 ## Configuration
