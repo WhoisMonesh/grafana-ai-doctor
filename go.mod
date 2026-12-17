@@ -1,6 +1,6 @@
 module github.com/whoismatrix/aidoctor
 
-go 1.27.5
+go 1.27.4
 
 require github.com/grafana/grafana-plugin-sdk-go v0.303.3
 

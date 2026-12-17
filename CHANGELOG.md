@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 (2026-12-17)
+
+- Set `go 1.27.4` in `go.mod` for compatibility with Grafana Catalog's hosted `govulncheck` validator (`1.27.4`) while keeping `golang.org/x/net v0.64.0` and Release builds on Go `1.27.5`.
+
 ## 1.0.3 (2026-12-17)
 
 - Replaced local filesystem persistence in `pkg/plugin/analysis/store.go` with bounded in-memory tenant-isolated storage to comply with Grafana Catalog security rules (`code-rules-access-file-system-with-os`).
