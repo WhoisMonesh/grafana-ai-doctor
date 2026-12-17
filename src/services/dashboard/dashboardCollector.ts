@@ -206,6 +206,8 @@ function extractPanelTargets(
       (typeof obj.query === 'string' && obj.query) ||
       (typeof obj.rawSql === 'string' && obj.rawSql) ||
       (typeof obj.queryText === 'string' && obj.queryText) ||
+      (typeof obj.scenarioId === 'string' && `scenario:${obj.scenarioId}`) ||
+      (typeof obj.metricName === 'string' && obj.metricName) ||
       '';
     return {
       refId: obj.refId ? String(obj.refId) : String.fromCharCode(65 + idx),

@@ -35,6 +35,7 @@ export const plugin = new AppPlugin<AppPluginSettings>()
     description: 'Diagnose panel queries, returned frames, thresholds, and root causes with Grafana AI Doctor',
     icon: 'heart',
     targets: [PluginExtensionPoints.DashboardPanelMenu],
+    path: `${PLUGIN_BASE_URL}/${ROUTES.Panels}`,
     configure: (context) => {
       const uid = context?.dashboard?.uid;
       const panelId = context?.id;
@@ -59,6 +60,7 @@ export const plugin = new AppPlugin<AppPluginSettings>()
     description: 'Run full dashboard health scoring and cross-panel diagnostics in Grafana AI Doctor',
     icon: 'apps',
     targets: [PluginExtensionPoints.DashboardPanelMenu, PluginExtensionPoints.CommandPalette],
+    path: `${PLUGIN_BASE_URL}/${ROUTES.Dashboards}`,
     configure: (context) => {
       const uid = context?.dashboard?.uid;
       const rawFrom = context?.timeRange?.from;

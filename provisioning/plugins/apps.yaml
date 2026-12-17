@@ -3,9 +3,14 @@ apiVersion: 1
 apps:
   - type: 'shortpiranha1554-aidoctor-app'
     org_id: 1
-    org_name: 'shortpiranha1554'
     disabled: false
     jsonData:
-      apiUrl: http://default-url.com
-    secureJsonData:
-      apiKey: secret-key
+      enableMcp: true
+      preferredModel: 'base'
+      llmTimeoutMs: 60000
+      maxContextTokens: 6000
+      redactionEnabled: true
+      redactEmails: true
+      redactIps: false
+      anomalySensitivity: 'medium'
+      retentionDays: 30

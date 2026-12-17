@@ -3,8 +3,6 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -16,6 +14,8 @@ var (
 	ErrNotFound = errors.New("investigation report not found")
 	ErrInvalid  = errors.New("invalid investigation payload")
 )
+
+const maxStoredReports = 500
 
 // StoredReport represents an org- and user-scoped persisted diagnostic investigation.
 type StoredReport struct {
@@ -36,31 +36,26 @@ type StoredReport struct {
 	Payload        json.RawMessage `json:"payload"`
 }
 
-// ReportStore manages org-isolated investigation reports with configurable retention.
+// ReportStore manages tenant- and user-isolated investigation reports in bounded memory
+// with configurable retention eviction (avoiding local filesystem access per Grafana Catalog rules).
 type ReportStore struct {
 	mu            sync.RWMutex
 	reports       map[string]StoredReport
 	retentionDays int
-	storageFile   string
 }
 
-// NewReportStore initializes an investigation store, optionally persisted to a private file.
-func NewReportStore(storageFile string, retentionDays int) *ReportStore {
+// NewReportStore initializes an in-memory investigation store with the given retention window.
+func NewReportStore(retentionDays int) *ReportStore {
 	if retentionDays <= 0 {
 		retentionDays = 30
 	}
-	s := &ReportStore{
+	return &ReportStore{
 		reports:       make(map[string]StoredReport),
 		retentionDays: retentionDays,
-		storageFile:   storageFile,
 	}
-	if storageFile != "" {
-		_ = s.loadFromDisk()
-	}
-	return s
 }
 
-// Save stores or updates a report scoped to the authenticated user's organization.
+// Save stores or updates a report scoped to the authenticated user's namespace.
 func (s *ReportStore) Save(user security.UserContext, r StoredReport) (StoredReport, error) {
 	if !security.ValidateIdentifier(r.ID) || r.Title == "" || len(r.Payload) == 0 {
 		return StoredReport{}, ErrInvalid
@@ -78,6 +73,9 @@ func (s *ReportStore) Save(user security.UserContext, r StoredReport) (StoredRep
 		r.CreatedAt = existing.CreatedAt
 		r.CreatedBy = existing.CreatedBy
 	} else {
+		if len(s.reports) >= maxStoredReports {
+			s.evictOldestLocked()
+		}
 		if r.CreatedAt == "" {
 			r.CreatedAt = now
 		}
@@ -87,11 +85,10 @@ func (s *ReportStore) Save(user security.UserContext, r StoredReport) (StoredRep
 	r.OrgID = user.OrgID
 	r.UpdatedAt = now
 	s.reports[r.ID] = r
-	_ = s.persistLocked()
 	return r, nil
 }
 
-// List returns all non-expired reports visible to the user within their organization.
+// List returns all non-expired reports visible to the user within their namespace.
 func (s *ReportStore) List(user security.UserContext) []StoredReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,7 +100,6 @@ func (s *ReportStore) List(user security.UserContext) []StoredReport {
 		if r.Namespace != user.Namespace {
 			continue
 		}
-		// Multi-user isolation: non-admin users only see their own reports unless shared in future.
 		if !user.IsAdmin() && r.CreatedBy != user.Login {
 			continue
 		}
@@ -149,7 +145,6 @@ func (s *ReportStore) Delete(user security.UserContext, id string) error {
 		return security.ErrCrossOrgAccess
 	}
 	delete(s.reports, id)
-	_ = s.persistLocked()
 	return nil
 }
 
@@ -163,32 +158,16 @@ func (s *ReportStore) evictExpiredLocked() {
 	}
 }
 
-func (s *ReportStore) persistLocked() error {
-	if s.storageFile == "" {
-		return nil
+func (s *ReportStore) evictOldestLocked() {
+	var oldestID string
+	var oldestTime string
+	for id, r := range s.reports {
+		if oldestID == "" || r.UpdatedAt < oldestTime {
+			oldestID = id
+			oldestTime = r.UpdatedAt
+		}
 	}
-	dir := filepath.Dir(s.storageFile)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if oldestID != "" {
+		delete(s.reports, oldestID)
 	}
-	data, err := json.Marshal(s.reports)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(s.storageFile, data, 0o600)
-}
-
-func (s *ReportStore) loadFromDisk() error {
-	data, err := os.ReadFile(s.storageFile)
-	if err != nil {
-		return err
-	}
-	var loaded map[string]StoredReport
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		return err
-	}
-	if loaded != nil {
-		s.reports = loaded
-	}
-	return nil
 }

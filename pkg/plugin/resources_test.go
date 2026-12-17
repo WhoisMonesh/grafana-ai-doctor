@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"testing"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -59,7 +58,7 @@ func TestCallResourceAuthorizationAndRoutes(t *testing.T) {
 		t.Fatalf("new app: %s", err)
 	}
 	app := inst.(*App)
-	app.store = analysis.NewReportStore(filepath.Join(t.TempDir(), "reports.json"), 14)
+	app.store = analysis.NewReportStore(14)
 
 	cases := []struct {
 		name      string

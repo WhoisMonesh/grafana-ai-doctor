@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
@@ -14,7 +12,7 @@ import (
 	"github.com/whoismatrix/aidoctor/pkg/plugin/diagnostics"
 )
 
-const pluginVersion = "1.0.0"
+const pluginVersion = "1.0.3"
 
 var (
 	_ backend.CallResourceHandler   = (*App)(nil)
@@ -39,10 +37,9 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 		cfg.RetentionDays = 30
 	}
 
-	storagePath := filepath.Join(os.TempDir(), "shortpiranha1554-aidoctor-reports.json")
 	app := &App{
 		settings: cfg,
-		store:    analysis.NewReportStore(storagePath, cfg.RetentionDays),
+		store:    analysis.NewReportStore(cfg.RetentionDays),
 	}
 
 	mux := http.NewServeMux()

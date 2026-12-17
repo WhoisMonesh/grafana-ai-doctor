@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3 (2026-12-17)
+
+- Replaced local filesystem persistence in `pkg/plugin/analysis/store.go` with bounded in-memory tenant-isolated storage to comply with Grafana Catalog security rules (`code-rules-access-file-system-with-os`).
+- Updated Go toolchain requirement to `1.27.5` and `golang.org/x/net` to `v0.64.0` to resolve `govulncheck` findings.
+- Fixed extension registration (`path` fallback on `addLink`) and skipped false empty-query lint warnings for non-text utility data sources such as `testdata`.
+
 ## 1.0.2 (2026-12-17)
 
 - Updated plugin ID to `shortpiranha1554-aidoctor-app` to match the registered Grafana Cloud organization.

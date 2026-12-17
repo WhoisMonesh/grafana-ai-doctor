@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,8 +9,7 @@ import (
 )
 
 func TestReportStoreRetentionAndIsolation(t *testing.T) {
-	storeFile := filepath.Join(t.TempDir(), "reports.json")
-	store := NewReportStore(storeFile, 7)
+	store := NewReportStore(7)
 
 	alice := security.UserContext{Login: "alice", Role: "Editor", Namespace: "org-1", OrgID: 1}
 	bob := security.UserContext{Login: "bob", Role: "Viewer", Namespace: "org-1", OrgID: 1}
@@ -32,13 +30,13 @@ func TestReportStoreRetentionAndIsolation(t *testing.T) {
 	// Inject an expired report directly to verify retention eviction
 	store.mu.Lock()
 	store.reports["rep-old"] = StoredReport{
-		ID:         "rep-old",
-		Title:      "Expired",
-		CreatedBy:  "alice",
-		Namespace:  "org-1",
-		OrgID:      1,
-		UpdatedAt:  time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339),
-		Payload:    json.RawMessage(`{"old":true}`),
+		ID:        "rep-old",
+		Title:     "Expired",
+		CreatedBy: "alice",
+		Namespace: "org-1",
+		OrgID:     1,
+		UpdatedAt: time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339),
+		Payload:   json.RawMessage(`{"old":true}`),
 	}
 	store.mu.Unlock()
 
