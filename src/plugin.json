@@ -1,0 +1,166 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "Grafana AI Doctor",
+  "id": "whoismatrix-aidoctor-app",
+  "backend": true,
+  "executable": "gpx_aidoctor",
+  "info": {
+    "keywords": [
+      "ai",
+      "observability",
+      "diagnostics",
+      "root-cause-analysis",
+      "anomaly-detection",
+      "sre",
+      "llm",
+      "mcp"
+    ],
+    "description": "AI-powered Grafana dashboard diagnostics, panel troubleshooting, statistical anomaly detection, and evidence-backed root cause analysis using Grafana LLM App and optional MCP.",
+    "author": {
+      "name": "Whoismatrix"
+    },
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "links": [
+      {
+        "name": "Documentation",
+        "url": "https://github.com/WhoisMonesh/grafana-ai-doctor"
+      },
+      {
+        "name": "License (Apache-2.0)",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      }
+    ],
+    "screenshots": [
+      {
+        "name": "AI Overview & Health Summary",
+        "path": "img/screenshots/ai-overview.png"
+      },
+      {
+        "name": "Dashboard Analyzer & Health Score",
+        "path": "img/screenshots/dashboard-analyzer.png"
+      },
+      {
+        "name": "Root Cause Analysis & Remediation",
+        "path": "img/screenshots/root-cause-analysis.png"
+      }
+    ],
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "includes": [
+    {
+      "type": "page",
+      "name": "AI Overview",
+      "icon": "heart",
+      "path": "/a/%PLUGIN_ID%/overview",
+      "addToNav": true,
+      "defaultNav": true
+    },
+    {
+      "type": "page",
+      "name": "Dashboard Analyzer",
+      "icon": "apps",
+      "path": "/a/%PLUGIN_ID%/dashboards",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Panel Analyzer",
+      "icon": "graph-bar",
+      "path": "/a/%PLUGIN_ID%/panels",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Root Cause Analysis",
+      "icon": "search",
+      "path": "/a/%PLUGIN_ID%/rca",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Metrics Intelligence",
+      "icon": "chart-line",
+      "path": "/a/%PLUGIN_ID%/metrics",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Logs Intelligence",
+      "icon": "file-alt",
+      "path": "/a/%PLUGIN_ID%/logs",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Trace Intelligence",
+      "icon": "sitemap",
+      "path": "/a/%PLUGIN_ID%/traces",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Anomaly Detection",
+      "icon": "exclamation-triangle",
+      "path": "/a/%PLUGIN_ID%/anomalies",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Incident Reports",
+      "icon": "clipboard-alt",
+      "path": "/a/%PLUGIN_ID%/reports",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "icon": "cog",
+      "name": "Configuration",
+      "path": "/plugins/%PLUGIN_ID%",
+      "role": "Admin",
+      "addToNav": true
+    }
+  ],
+  "extensions": {
+    "addedLinks": [
+      {
+        "title": "AI Doctor: Analyze Panel",
+        "description": "Diagnose panel queries, returned frames, thresholds, and root causes with Grafana AI Doctor",
+        "targets": ["grafana/dashboard/panel/menu"]
+      },
+      {
+        "title": "AI Doctor: Analyze Dashboard",
+        "description": "Run full dashboard health scoring and cross-panel diagnostics in Grafana AI Doctor",
+        "targets": ["grafana/dashboard/panel/menu", "grafana/commandpalette/action"]
+      },
+      {
+        "title": "AI Doctor: Diagnose Data Source",
+        "description": "Investigate data-source health and query errors in Grafana AI Doctor",
+        "targets": ["grafana/datasources/config/actions"]
+      }
+    ],
+    "addedComponents": [
+      {
+        "title": "AI Doctor Dashboard Assistant",
+        "description": "Launch dashboard-level AI health scoring and evidence-backed diagnostics from the dashboard sidebar",
+        "targets": ["grafana/dashboard/sidebar/v1"]
+      }
+    ]
+  },
+  "dependencies": {
+    "grafanaDependency": ">=11.0.0",
+    "plugins": []
+  }
+}
