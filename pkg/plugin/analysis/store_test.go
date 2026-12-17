@@ -13,9 +13,9 @@ func TestReportStoreRetentionAndIsolation(t *testing.T) {
 	storeFile := filepath.Join(t.TempDir(), "reports.json")
 	store := NewReportStore(storeFile, 7)
 
-	alice := security.UserContext{Login: "alice", Role: "Editor", OrgID: 1}
-	bob := security.UserContext{Login: "bob", Role: "Viewer", OrgID: 1}
-	otherOrgAdmin := security.UserContext{Login: "root", Role: "Admin", OrgID: 2}
+	alice := security.UserContext{Login: "alice", Role: "Editor", Namespace: "org-1", OrgID: 1}
+	bob := security.UserContext{Login: "bob", Role: "Viewer", Namespace: "org-1", OrgID: 1}
+	otherOrgAdmin := security.UserContext{Login: "root", Role: "Admin", Namespace: "org-2", OrgID: 2}
 
 	_, err := store.Save(alice, StoredReport{
 		ID:         "rep-1",
@@ -35,6 +35,7 @@ func TestReportStoreRetentionAndIsolation(t *testing.T) {
 		ID:         "rep-old",
 		Title:      "Expired",
 		CreatedBy:  "alice",
+		Namespace:  "org-1",
 		OrgID:      1,
 		UpdatedAt:  time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339),
 		Payload:    json.RawMessage(`{"old":true}`),

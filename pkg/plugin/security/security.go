@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -17,26 +18,35 @@ var (
 	validIDPattern    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 )
 
-// UserContext represents the authenticated Grafana user and organization extracted from the plugin request context.
+// UserContext represents the authenticated Grafana user and tenant namespace extracted from the plugin request context.
 type UserContext struct {
-	Login string `json:"login"`
-	Role  string `json:"role"`
-	OrgID int64  `json:"orgId"`
+	Login     string `json:"login"`
+	Role      string `json:"role"`
+	Namespace string `json:"namespace"`
+	OrgID     int64  `json:"orgId"`
 }
 
-// ExtractUserContext extracts the Grafana user and org from the request context and Grafana plugin headers.
-// Grafana populates PluginConfig.User when forwarding authenticated resource requests.
+// ExtractUserContext extracts the Grafana user and tenant namespace from the request context and Grafana plugin headers.
 func ExtractUserContext(ctx context.Context, req *http.Request) (UserContext, error) {
 	cfg := backend.PluginConfigFromContext(ctx)
+	ns := strings.TrimSpace(cfg.Namespace)
+	if ns == "" && req != nil {
+		ns = strings.TrimSpace(req.Header.Get("X-Grafana-Org-Id"))
+	}
+	if ns == "" {
+		ns = "default"
+	}
+
 	if cfg.User != nil && cfg.User.Login != "" {
 		return UserContext{
-			Login: cfg.User.Login,
-			Role:  cfg.User.Role,
-			OrgID: cfg.OrgID,
+			Login:     cfg.User.Login,
+			Role:      cfg.User.Role,
+			Namespace: ns,
+			OrgID:     parseOrgIDFromNamespace(ns),
 		}, nil
 	}
 
-	// Fallback to Grafana-injected auth headers only if running behind Grafana's resource proxy in unit/integration tests.
+	// Fallback to Grafana-injected auth headers only if running behind Grafana's resource proxy in tests.
 	if req != nil {
 		login := strings.TrimSpace(req.Header.Get("X-Grafana-User"))
 		if login != "" {
@@ -44,14 +54,11 @@ func ExtractUserContext(ctx context.Context, req *http.Request) (UserContext, er
 			if role == "" {
 				role = "Viewer"
 			}
-			orgID := cfg.OrgID
-			if orgID == 0 {
-				orgID = 1
-			}
 			return UserContext{
-				Login: login,
-				Role:  role,
-				OrgID: orgID,
+				Login:     login,
+				Role:      role,
+				Namespace: ns,
+				OrgID:     parseOrgIDFromNamespace(ns),
 			}, nil
 		}
 	}
@@ -59,12 +66,21 @@ func ExtractUserContext(ctx context.Context, req *http.Request) (UserContext, er
 	return UserContext{}, ErrUnauthorized
 }
 
+func parseOrgIDFromNamespace(ns string) int64 {
+	trimmed := strings.TrimPrefix(ns, "org-")
+	trimmed = strings.TrimPrefix(trimmed, "stacks-")
+	if id, err := strconv.ParseInt(trimmed, 10, 64); err == nil && id > 0 {
+		return id
+	}
+	return 1
+}
+
 // IsAdmin returns true if the user holds the Grafana Admin role.
 func (u UserContext) IsAdmin() bool {
 	return strings.EqualFold(u.Role, "Admin")
 }
 
-// CanWriteReports returns true if the user holds Editor or Admin privileges, or is an authenticated Viewer managing their own investigations.
+// CanWriteReports returns true if the user is authenticated and allowed to manage their own investigations.
 func (u UserContext) CanWriteReports() bool {
 	return u.Login != ""
 }

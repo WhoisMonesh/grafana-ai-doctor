@@ -165,7 +165,7 @@ func handleStoreError(w http.ResponseWriter, err error) {
 }
 
 func decodeJSONBody(req *http.Request, dst any) error {
-	defer req.Body.Close()
+	defer func() { _ = req.Body.Close() }()
 	limited := io.LimitReader(req.Body, maxRequestBodyBytes)
 	return json.NewDecoder(limited).Decode(dst)
 }

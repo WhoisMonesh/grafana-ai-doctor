@@ -24,6 +24,7 @@ type StoredReport struct {
 	CreatedAt      string          `json:"createdAt"`
 	UpdatedAt      string          `json:"updatedAt"`
 	CreatedBy      string          `json:"createdBy"`
+	Namespace      string          `json:"namespace"`
 	OrgID          int64           `json:"orgId"`
 	Kind           string          `json:"kind"`
 	DashboardUID   string          `json:"dashboardUid,omitempty"`
@@ -71,7 +72,7 @@ func (s *ReportStore) Save(user security.UserContext, r StoredReport) (StoredRep
 	s.evictExpiredLocked()
 
 	if existing, ok := s.reports[r.ID]; ok {
-		if existing.OrgID != user.OrgID || (!user.IsAdmin() && existing.CreatedBy != user.Login) {
+		if existing.Namespace != user.Namespace || (!user.IsAdmin() && existing.CreatedBy != user.Login) {
 			return StoredReport{}, security.ErrCrossOrgAccess
 		}
 		r.CreatedAt = existing.CreatedAt
@@ -82,6 +83,7 @@ func (s *ReportStore) Save(user security.UserContext, r StoredReport) (StoredRep
 		}
 		r.CreatedBy = user.Login
 	}
+	r.Namespace = user.Namespace
 	r.OrgID = user.OrgID
 	r.UpdatedAt = now
 	s.reports[r.ID] = r
@@ -98,7 +100,7 @@ func (s *ReportStore) List(user security.UserContext) []StoredReport {
 
 	items := make([]StoredReport, 0)
 	for _, r := range s.reports {
-		if r.OrgID != user.OrgID {
+		if r.Namespace != user.Namespace {
 			continue
 		}
 		// Multi-user isolation: non-admin users only see their own reports unless shared in future.
@@ -125,7 +127,7 @@ func (s *ReportStore) Get(user security.UserContext, id string) (StoredReport, e
 	if !ok {
 		return StoredReport{}, ErrNotFound
 	}
-	if r.OrgID != user.OrgID || (!user.IsAdmin() && r.CreatedBy != user.Login) {
+	if r.Namespace != user.Namespace || (!user.IsAdmin() && r.CreatedBy != user.Login) {
 		return StoredReport{}, security.ErrCrossOrgAccess
 	}
 	return r, nil
@@ -143,7 +145,7 @@ func (s *ReportStore) Delete(user security.UserContext, id string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	if r.OrgID != user.OrgID || (!user.IsAdmin() && r.CreatedBy != user.Login) {
+	if r.Namespace != user.Namespace || (!user.IsAdmin() && r.CreatedBy != user.Login) {
 		return security.ErrCrossOrgAccess
 	}
 	delete(s.reports, id)

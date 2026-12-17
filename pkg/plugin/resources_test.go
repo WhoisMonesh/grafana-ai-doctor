@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -22,11 +23,12 @@ func (s *mockCallResourceResponseSender) Send(response *backend.CallResourceResp
 }
 
 func pCtx(login, role string, orgID int64) backend.PluginContext {
+	ns := fmt.Sprintf("org-%d", orgID)
 	if login == "" {
-		return backend.PluginContext{OrgID: orgID}
+		return backend.PluginContext{Namespace: ns}
 	}
 	return backend.PluginContext{
-		OrgID: orgID,
+		Namespace: ns,
 		User: &backend.User{
 			Login: login,
 			Role:  role,
