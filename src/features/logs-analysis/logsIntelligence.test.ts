@@ -1,5 +1,5 @@
 import { FieldType, toDataFrame } from '@grafana/data';
-import { clusterAndMinimizeLogs } from './logsIntelligence';
+import { buildLogqlFromFilters, clusterAndMinimizeLogs } from './logsIntelligence';
 import { settingsToRedactionPolicy } from '../../utils/security';
 
 describe('features/logs-analysis/logsIntelligence', () => {
@@ -35,5 +35,29 @@ describe('features/logs-analysis/logsIntelligence', () => {
     expect(result.clusters[0].redactedExampleLine).not.toContain('alice@example.com');
     expect(result.clusters[0].redactedExampleLine).not.toContain('secret-tok-123456');
     expect(result.clusters[1].category).toBe('oom');
+  });
+
+  it('builds valid LogQL from selective filters and classifies disk exhaustion logs', () => {
+    const query = buildLogqlFromFilters({
+      labelName: 'service_name',
+      labelValue: 'credit-cards',
+      focusPreset: 'disk_io',
+      includeText: 'Z:',
+      excludeText: 'health',
+    });
+    expect(query).toContain('{service_name="credit-cards"}');
+    expect(query).toContain('no space left');
+    expect(query).toContain('|= "Z:"');
+    expect(query).toContain('!= "health"');
+
+    const diskFrame = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1700000000000] },
+        { name: 'Line', type: FieldType.string, values: ['ERROR write failed on drive Z:: No space left on device (ENOSPC)'] },
+      ],
+    });
+    const res = clusterAndMinimizeLogs('loki-1', 'Loki', query, [diskFrame], settingsToRedactionPolicy({}));
+    expect(res.clusters[0].category).toBe('disk_io');
+    expect(res.clusters[0].severity).toBe('critical');
   });
 });

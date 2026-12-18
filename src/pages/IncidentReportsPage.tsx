@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
-import { Alert, Button, Spinner, Stack, useStyles2 } from '@grafana/ui';
+import { Alert, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import {
   downloadTextFile,
   exportReportAsJson,
@@ -19,6 +19,9 @@ export const IncidentReportsPage: React.FC = () => {
   const [selected, setSelected] = useState<InvestigationReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [kindFilter, setKindFilter] = useState('all');
+  const [severityFilter, setSeverityFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -73,6 +76,25 @@ export const IncidentReportsPage: React.FC = () => {
     }
   };
 
+  const filteredReports = reports.filter((r) => {
+    if (kindFilter !== 'all' && r.kind !== kindFilter) {
+      return false;
+    }
+    if (severityFilter !== 'all' && r.overallSeverity !== severityFilter) {
+      return false;
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      return (
+        r.title.toLowerCase().includes(q) ||
+        r.id.toLowerCase().includes(q) ||
+        (r.dashboardTitle ?? '').toLowerCase().includes(q) ||
+        (r.panelTitle ?? '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
   return (
     <PluginPage>
       <div className={s.pageContainer} data-testid="incident-reports-page">
@@ -80,12 +102,56 @@ export const IncidentReportsPage: React.FC = () => {
           <div>
             <h2 style={{ margin: 0 }}>Incident Reports & Investigation History</h2>
             <span className={s.muted}>
-              Org- and user-isolated investigation archive with Markdown, JSON, clipboard, and print-to-PDF export
+              Org- and user-isolated investigation archive with filtering, Markdown, JSON, clipboard, and print-to-PDF export
             </span>
           </div>
           <Button variant="secondary" icon="sync" onClick={() => void loadReports()}>
             Refresh Archive
           </Button>
+        </div>
+
+        <div className={s.card}>
+          <InlineFieldRow>
+            <InlineField label="Kind">
+              <Combobox
+                width={18}
+                options={[
+                  { label: 'All Types', value: 'all' },
+                  { label: 'Dashboard', value: 'dashboard' },
+                  { label: 'Panel', value: 'panel' },
+                  { label: 'RCA', value: 'rca' },
+                  { label: 'Logs', value: 'logs' },
+                  { label: 'Traces', value: 'traces' },
+                  { label: 'Anomaly', value: 'anomaly' },
+                ]}
+                value={kindFilter}
+                onChange={(opt) => setKindFilter(opt?.value || 'all')}
+              />
+            </InlineField>
+            <InlineField label="Severity">
+              <Combobox
+                width={16}
+                options={[
+                  { label: 'All', value: 'all' },
+                  { label: 'Critical', value: 'critical' },
+                  { label: 'High', value: 'high' },
+                  { label: 'Medium', value: 'medium' },
+                  { label: 'Low', value: 'low' },
+                  { label: 'Info', value: 'info' },
+                ]}
+                value={severityFilter}
+                onChange={(opt) => setSeverityFilter(opt?.value || 'all')}
+              />
+            </InlineField>
+            <InlineField label="Search" grow>
+              <Input
+                width={32}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.currentTarget.value)}
+                placeholder="Search title, ID, dashboard, or panel..."
+              />
+            </InlineField>
+          </InlineFieldRow>
         </div>
 
         {loading ? (
@@ -95,14 +161,14 @@ export const IncidentReportsPage: React.FC = () => {
           </Stack>
         ) : reports.length === 0 ? (
           <Alert title="No Saved Investigations Yet" severity="info">
-            Run a Dashboard, Panel, or Root Cause Analysis and click &quot;Save Incident Report&quot; to archive and export investigations here.
+            Run a Dashboard, Panel, RCA, Logs, Traces, or Anomaly scan and click &quot;Save Incident Report&quot; to archive and export investigations here.
           </Alert>
         ) : (
           <div className={s.grid2}>
             <div className={s.card}>
-              <h4 style={{ marginTop: 0 }}>Saved Investigations ({reports.length})</h4>
+              <h4 style={{ marginTop: 0 }}>Saved Investigations ({filteredReports.length} / {reports.length})</h4>
               <Stack direction="column" gap={1}>
-                {reports.map((rep) => (
+                {filteredReports.map((rep) => (
                   <div
                     key={rep.id}
                     style={{
@@ -116,7 +182,7 @@ export const IncidentReportsPage: React.FC = () => {
                       <SeverityBadge severity={rep.overallSeverity} />
                     </Stack>
                     <div className={s.muted} style={{ margin: '4px 0 8px' }}>
-                      ID: <code>{rep.id}</code> • {new Date(rep.createdAt).toLocaleString()}
+                      {rep.kind.toUpperCase()} • ID: <code>{rep.id}</code> • {new Date(rep.createdAt).toLocaleString()}
                     </div>
                     <Stack direction="row" gap={1} wrap="wrap">
                       <Button size="sm" onClick={() => setSelected(rep)}>

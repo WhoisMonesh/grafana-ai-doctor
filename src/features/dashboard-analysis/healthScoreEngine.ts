@@ -124,11 +124,18 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
   const findings: PanelDiagnosticFinding[] = [];
   const dsType = panel.datasourceRef?.type;
 
-  // 1. Data source configuration check
-  if (panel.targets.length > 0 && panel.datasourceRef?.uid && !panel.datasourceRef.uid.startsWith('$')) {
+  // 1. Data source configuration check (ignore virtual Grafana built-ins like __expr__, grafana, Mixed)
+  if (
+    panel.targets.length > 0 &&
+    panel.datasourceRef?.uid &&
+    !panel.datasourceRef.uid.startsWith('$') &&
+    panel.datasourceRef.uid !== '__expr__' &&
+    panel.datasourceRef.uid !== '-- Mixed --' &&
+    panel.datasourceRef.uid !== 'grafana'
+  ) {
     try {
       const settings = getDataSourceSrv().getInstanceSettings(panel.datasourceRef.uid);
-      if (!settings) {
+      if (!settings && panel.dataSummary.totalRows === 0) {
         findings.push({
           id: `p-${panel.id}-missing-ds`,
           panelId: panel.id,
@@ -145,8 +152,8 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
     }
   }
 
-  // 2. Query failure check
-  if (panel.queryErrors.length > 0 || panel.executionStatus === 'error') {
+  // 2. Query failure check — never report CRITICAL failure when the panel actually returned telemetry frames/rows!
+  if (panel.executionStatus === 'error' && panel.dataSummary.totalRows === 0 && panel.frames.length === 0) {
     findings.push({
       id: `p-${panel.id}-query-err`,
       panelId: panel.id,
@@ -154,13 +161,39 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
       severity: 'critical',
       category: 'query_failure',
       title: 'Panel query execution failed',
-      evidence: panel.queryErrors.join(' | ') || 'Query returned error status.',
-      recommendation: 'Inspect query syntax, data source connectivity, and time range alignment.',
+      evidence: panel.queryErrors.join(' | ') || 'Query returned error status with no data frames.',
+      recommendation: 'Inspect query syntax, template variables, data source connectivity, and time range alignment.',
+    });
+  } else if (panel.partialQueryWarnings && panel.partialQueryWarnings.length > 0) {
+    findings.push({
+      id: `p-${panel.id}-partial-warn`,
+      panelId: panel.id,
+      panelTitle: panel.title,
+      severity: 'low',
+      category: 'datasource_config',
+      title: 'Secondary target warning while panel returned data',
+      evidence: `Panel returned ${panel.dataSummary.totalRows} rows cleanly, with secondary target warning(s): ${panel.partialQueryWarnings.join(' | ')}`,
+      recommendation: 'Verify disabled/expression targets in the panel query editor if a specific query ref is failing.',
     });
   }
 
-  // 3. Static PromQL / LogQL linting
+  // 3. Static PromQL / LogQL linting (skip hidden targets)
   for (const target of panel.targets) {
+    if (target.hidden) {
+      continue;
+    }
+    // Skip empty_query lint if target uses a structured builder payload
+    if (
+      !target.rawExpr.trim() &&
+      target.rawTarget &&
+      (target.rawTarget.metricName ||
+        target.rawTarget.queryType ||
+        target.rawTarget.bucket ||
+        target.rawTarget.measurement ||
+        target.rawTarget.type)
+    ) {
+      continue;
+    }
     const lintIssues = lintObservabilityQuery(target.datasourceType || dsType, target.rawExpr);
     for (const issue of lintIssues) {
       findings.push({
@@ -225,28 +258,64 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
     }
 
     if (stat.latest !== null) {
-      if ((/cpu|mem|disk|saturation|util/i.test(titleLower) || panel.unit === 'percent') && stat.latest >= 85) {
+      const seriesIdentity = stat.fieldName;
+      const contextText = `${titleLower} ${seriesIdentity.toLowerCase()} ${panel.targets.map((t) => t.rawExpr.toLowerCase()).join(' ')}`;
+      const isPercentUnit = panel.unit === 'percent';
+      const isPercentRatio = panel.unit === 'percentunit';
+      const pctVal = isPercentRatio && stat.latest <= 1.05 ? Number((stat.latest * 100).toFixed(2)) : stat.latest;
+      const peakPctVal =
+        stat.max !== null ? (isPercentRatio && stat.max <= 1.05 ? Number((stat.max * 100).toFixed(2)) : stat.max) : pctVal;
+      const isFreeMetric = /\bfree\b|\bavail(able)?\b|\bremaining\b/i.test(contextText) && !/\bused\b/i.test(contextText);
+      const isResourcePanel =
+        /cpu|mem|ram|disk|fs|filesystem|volume|drive|mount|storage|space|saturation|util|pool|conn/i.test(contextText) ||
+        isPercentUnit ||
+        isPercentRatio;
+
+      if (isResourcePanel && isFreeMetric && (isPercentUnit || isPercentRatio || pctVal <= 100) && pctVal <= 15) {
+        findings.push({
+          id: `p-${panel.id}-free-sat-${stat.fieldName}`,
+          panelId: panel.id,
+          panelTitle: panel.title,
+          severity: pctVal <= 5 ? 'critical' : 'high',
+          category: 'saturation',
+          title: `Low free capacity (${pctVal}% remaining) on ${seriesIdentity}`,
+          evidence: `Series "${seriesIdentity}" reports ${pctVal}% free capacity (min=${stat.min}, mean=${stat.mean}).`,
+          recommendation: `Inspect top space/resource consumers for ${seriesIdentity} immediately (logs, temp files, orphaned snapshots, or volume expansion).`,
+        });
+      } else if (isResourcePanel && !isFreeMetric && pctVal >= 85 && pctVal <= 100.5) {
+        const resourceKind = /disk|fs|filesystem|volume|drive|mount|storage|space/i.test(contextText)
+          ? 'Disk / Storage'
+          : /mem|ram|heap|oom/i.test(contextText)
+            ? 'Memory'
+            : /cpu|throttl/i.test(contextText)
+              ? 'CPU'
+              : /pool|conn|db|thread/i.test(contextText)
+                ? 'Pool / Connection'
+                : 'Resource';
         findings.push({
           id: `p-${panel.id}-sat-${stat.fieldName}`,
           panelId: panel.id,
           panelTitle: panel.title,
-          severity: stat.latest >= 95 ? 'critical' : 'high',
+          severity: pctVal >= 95 ? 'critical' : 'high',
           category: 'saturation',
-          title: `Resource saturation warning (${stat.latest}${panel.unit === 'percent' ? '%' : ''})`,
-          evidence: `Series "${stat.fieldName}" latest observed value is ${stat.latest} (max=${stat.max}).`,
-          recommendation: 'Inspect top consumers, pod resource limits, or scaling headroom immediately.',
+          title: `${resourceKind} saturation (${pctVal}%) on ${seriesIdentity}`,
+          evidence: `Series "${seriesIdentity}" latest observed utilization is ${pctVal}% (peak=${peakPctVal}%, mean=${stat.mean}).`,
+          recommendation:
+            resourceKind === 'Disk / Storage'
+              ? `Inspect largest directories, log rotation, WAL/journal growth, and dump files on ${seriesIdentity}; clear stale artifacts or expand the volume.`
+              : `Inspect top consumers, container limits, or horizontal/vertical scaling headroom for ${seriesIdentity}.`,
         });
       }
 
-      if (/error|5xx|fail/i.test(titleLower) && panel.unit === 'percent' && stat.latest > 1) {
+      if (/error|5xx|fail/i.test(titleLower) && (isPercentUnit || isPercentRatio) && pctVal > 1) {
         findings.push({
           id: `p-${panel.id}-err-rate-${stat.fieldName}`,
           panelId: panel.id,
           panelTitle: panel.title,
-          severity: stat.latest >= 5 ? 'critical' : 'high',
+          severity: pctVal >= 5 ? 'critical' : 'high',
           category: 'error_rate',
-          title: `Elevated error rate (${stat.latest}%)`,
-          evidence: `Error-rate series "${stat.fieldName}" latest value is ${stat.latest}% (mean=${stat.mean}%).`,
+          title: `Elevated error rate (${pctVal}%) on ${seriesIdentity}`,
+          evidence: `Error-rate series "${seriesIdentity}" latest value is ${pctVal}% (mean=${stat.mean}%).`,
           recommendation: 'Investigate upstream logs and failed trace spans during the affected window.',
         });
       }
@@ -261,8 +330,8 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
             panelTitle: panel.title,
             severity: 'high',
             category: 'latency',
-            title: `Abnormal latency observed (${stat.latest} ${panel.unit || 'units'})`,
-            evidence: `Series "${stat.fieldName}" latest=${stat.latest}, max=${stat.max}, mean=${stat.mean}.`,
+            title: `Abnormal latency observed (${stat.latest} ${panel.unit || 'units'}) on ${seriesIdentity}`,
+            evidence: `Series "${seriesIdentity}" latest=${stat.latest}, max=${stat.max}, mean=${stat.mean}.`,
             recommendation: 'Drill down into Tempo slow spans, downstream DB queries, and CPU throttling.',
           });
         }

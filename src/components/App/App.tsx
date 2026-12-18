@@ -41,9 +41,9 @@ function App(props: AppRootProps<Partial<AppPluginSettings>>) {
         <Route path={ROUTES.Dashboards} element={<DashboardAnalyzerPage settings={settings} />} />
         <Route path={ROUTES.Panels} element={<PanelAnalyzerPage settings={settings} />} />
         <Route path={ROUTES.RCA} element={<RootCauseAnalysisPage settings={settings} />} />
-        <Route path={ROUTES.Metrics} element={<MetricsIntelligencePage />} />
+        <Route path={ROUTES.Metrics} element={<MetricsIntelligencePage settings={settings} />} />
         <Route path={ROUTES.Logs} element={<LogsIntelligencePage settings={settings} />} />
-        <Route path={ROUTES.Traces} element={<TracesIntelligencePage />} />
+        <Route path={ROUTES.Traces} element={<TracesIntelligencePage settings={settings} />} />
         <Route path={ROUTES.Anomalies} element={<AnomalyDetectionPage settings={settings} />} />
         <Route path={ROUTES.Reports} element={<IncidentReportsPage />} />
         <Route path="*" element={<OverviewPage settings={settings} />} />

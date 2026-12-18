@@ -1,5 +1,5 @@
 export type PreferredModelTier = 'base' | 'large';
-export type AnomalySensitivity = 'low' | 'medium' | 'high';
+export type AnomalySensitivity = 'low' | 'medium' | 'high' | 'strict';
 
 export interface RedactionPolicy {
   enabled: boolean;

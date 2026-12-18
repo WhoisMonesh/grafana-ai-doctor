@@ -71,6 +71,7 @@ export interface LogCluster {
     | 'k8s_pod'
     | 'crash'
     | 'deployment'
+    | 'disk_io'
     | 'other';
 }
 
@@ -82,6 +83,16 @@ export interface LogsAnalysisResult {
   errorLineCount: number;
   redactedItemsCount: number;
   clusters: LogCluster[];
+  timeBuckets?: Array<{
+    timestamp: string;
+    total: number;
+    errors: number;
+  }>;
+  topLabels?: Array<{
+    label: string;
+    value: string;
+    count: number;
+  }>;
   suggestedQueries: Array<{
     title: string;
     query: string;
@@ -113,15 +124,26 @@ export interface TraceAnalysisResult {
     callCount: number;
     errorCount: number;
   }>;
+  serviceStats?: Array<{
+    serviceName: string;
+    spanCount: number;
+    errorCount: number;
+    p95Ms: number;
+    maxMs: number;
+  }>;
   spanIssues: TraceSpanIssue[];
   correlatedSignals: string[];
 }
 
+export type AnomalyAlgorithm = 'combined' | 'mad' | 'zscore' | 'saturation_only';
+
 export interface AnomalyDetectionConfig {
-  sensitivity: 'low' | 'medium' | 'high';
+  sensitivity: 'low' | 'medium' | 'high' | 'strict';
   windowMinutes: number;
   zScoreThreshold: number;
   minPoints: number;
+  algorithm?: AnomalyAlgorithm;
+  baselineRatio?: number;
 }
 
 export interface DetectedAnomaly {

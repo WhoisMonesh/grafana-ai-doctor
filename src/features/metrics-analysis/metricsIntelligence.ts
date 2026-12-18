@@ -1,5 +1,5 @@
 import { getBackendSrv } from '@grafana/runtime';
-import { DiscoveredMetricSummary, MetricsAnalysisResult } from '../../types';
+import { DiscoveredMetricSummary, MetricsAnalysisResult, PanelNumericSeriesStat } from '../../types';
 import { executePanelQueries } from '../../services/datasource/datasourceService';
 
 export async function discoverPrometheusMetrics(datasourceUid: string): Promise<DiscoveredMetricSummary[]> {
@@ -15,7 +15,7 @@ export async function discoverPrometheusMetrics(datasourceUid: string): Promise<
         .catch(() => null),
     ]);
 
-    const names = (namesResp?.data ?? []).slice(0, 250);
+    const names = (namesResp?.data ?? []).slice(0, 400);
     const metadataMap = metadataResp?.data ?? {};
 
     return names.map((name) => {
@@ -41,7 +41,7 @@ export function categorizeMetricName(name: string): DiscoveredMetricSummary['cat
   if (/mem|rss|working_set|oom/.test(n)) {
     return 'memory';
   }
-  if (/disk|fs_|filesystem|blk|iops/.test(n)) {
+  if (/disk|fs_|filesystem|blk|iops|volume|drive/.test(n)) {
     return 'disk';
   }
   if (/net|network|socket|tcp|transmit|receive|bytes/.test(n)) {
@@ -83,14 +83,15 @@ export async function runMetricsIntelligence(
   const executedChecks: MetricsAnalysisResult['executedChecks'] = [];
   const findings: string[] = [];
 
-  for (const check of candidateQueries.slice(0, 6)) {
+  for (const check of candidateQueries.slice(0, 8)) {
     const outcome = await executePanelQueries(
       [{ refId: 'A', datasourceUid, datasourceType, rawExpr: check.query }],
       datasourceUid,
       from,
       to
     );
-    const latestValue = outcome.summary.numericStats[0]?.latest ?? null;
+    const topStat = outcome.summary.numericStats[0];
+    const latestValue = topStat?.latest ?? null;
     executedChecks.push({
       label: check.title,
       query: check.query,
@@ -103,10 +104,13 @@ export async function runMetricsIntelligence(
       findings.push(`Check "${check.title}" failed: ${outcome.errors[0] || 'execution error'}`);
     } else if (outcome.status === 'ok' && latestValue !== null) {
       if (check.title.includes('Availability') && latestValue < 1) {
-        findings.push(`Target availability check reported ${latestValue} (< 1.0).`);
+        findings.push(`Target availability check reported ${latestValue} (< 1.0) on ${topStat?.fieldName}.`);
       }
       if (check.title.includes('Pod Restarts') && latestValue > 0) {
-        findings.push(`Detected ${latestValue} recent Kubernetes pod restarts.`);
+        findings.push(`Detected ${latestValue} recent Kubernetes pod restarts on ${topStat?.fieldName}.`);
+      }
+      if (check.title.includes('Disk') && latestValue >= 85) {
+        findings.push(`High disk utilization (${latestValue}%) detected on ${topStat?.fieldName}.`);
       }
     }
   }
@@ -127,6 +131,32 @@ export async function runMetricsIntelligence(
   };
 }
 
+export async function runAdhocMetricQuery(
+  datasourceUid: string,
+  datasourceType: string,
+  rawQuery: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<{
+  status: 'ok' | 'empty' | 'error';
+  errors: string[];
+  totalRows: number;
+  series: PanelNumericSeriesStat[];
+}> {
+  const outcome = await executePanelQueries(
+    [{ refId: 'A', datasourceUid, datasourceType, rawExpr: rawQuery }],
+    datasourceUid,
+    from,
+    to
+  );
+  return {
+    status: outcome.status,
+    errors: outcome.errors,
+    totalRows: outcome.summary.totalRows,
+    series: outcome.summary.numericStats,
+  };
+}
+
 export function buildCandidateQueriesForDatasource(
   datasourceType: string,
   discoveredMetricNames: Set<string>
@@ -138,8 +168,29 @@ export function buildCandidateQueriesForDatasource(
     if (discoveredMetricNames.size === 0 || discoveredMetricNames.has('up')) {
       queries.push({
         title: 'Service Availability (up)',
-        query: 'avg by (job) (up)',
+        query: 'avg by (job, instance) (up)',
         purpose: 'Verify scrape target reachability across jobs',
+      });
+    }
+    if (discoveredMetricNames.has('node_filesystem_avail_bytes') && discoveredMetricNames.has('node_filesystem_size_bytes')) {
+      queries.push({
+        title: 'Linux Disk Utilization (%)',
+        query: '100 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}, 1) * 100)',
+        purpose: 'Identify full or nearly exhausted filesystems/mountpoints',
+      });
+    }
+    if (discoveredMetricNames.has('windows_logical_disk_free_bytes') && discoveredMetricNames.has('windows_logical_disk_size_bytes')) {
+      queries.push({
+        title: 'Windows Logical Disk Utilization (%)',
+        query: '100 - (windows_logical_disk_free_bytes / clamp_min(windows_logical_disk_size_bytes, 1) * 100)',
+        purpose: 'Detect saturated Windows drive letters (e.g. C:, D:, Z:)',
+      });
+    }
+    if (discoveredMetricNames.has('kubelet_volume_stats_used_bytes') && discoveredMetricNames.has('kubelet_volume_stats_capacity_bytes')) {
+      queries.push({
+        title: 'Kubernetes PVC Disk Utilization (%)',
+        query: 'kubelet_volume_stats_used_bytes / clamp_min(kubelet_volume_stats_capacity_bytes, 1) * 100',
+        purpose: 'Monitor persistent volume claim saturation across pods',
       });
     }
     if (discoveredMetricNames.has('process_cpu_seconds_total') || discoveredMetricNames.has('container_cpu_usage_seconds_total')) {
@@ -148,7 +199,7 @@ export function buildCandidateQueriesForDatasource(
         : 'process_cpu_seconds_total';
       queries.push({
         title: 'CPU Utilization Rate',
-        query: `sum by (namespace, pod) (rate(${m}[5m]))`,
+        query: `sum by (namespace, pod, instance) (rate(${m}[5m]))`,
         purpose: 'Identify CPU saturation and throttling candidates',
       });
     }
@@ -203,6 +254,11 @@ export function buildCandidateQueriesForDatasource(
         title: 'InfluxDB CPU Usage (Flux)',
         query: 'from(bucket: "telegraf") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "cpu" and r._field == "usage_user")',
         purpose: 'Inspect CPU utilization in InfluxDB bucket',
+      },
+      {
+        title: 'InfluxDB Disk Usage (Flux)',
+        query: 'from(bucket: "telegraf") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "disk" and r._field == "used_percent")',
+        purpose: 'Inspect disk saturation in InfluxDB bucket',
       },
     ];
   }

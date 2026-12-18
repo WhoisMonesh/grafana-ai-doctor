@@ -12,20 +12,55 @@ import {
   Stack,
   useStyles2,
 } from '@grafana/ui';
-import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
-import { listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
+import {
+  discoverTraceServices,
+  runTracesIntelligence,
+  TraceStatusFilter,
+} from '../features/traces-analysis/tracesIntelligence';
+import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
+import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
+import { listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { DatasourceHealthItem, TraceAnalysisResult } from '../types';
+import {
+  AppPluginSettings,
+  DatasourceHealthItem,
+  InvestigationReport,
+  StructuredDiagnosticOutput,
+  TraceAnalysisResult,
+} from '../types';
+import { settingsToRedactionPolicy } from '../utils/security';
+import { DiagnosticResultView } from '../components/DiagnosticResultView';
+import { LlmStatusBanner } from '../components/LlmStatusBanner';
+import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
-export const TracesIntelligencePage: React.FC = () => {
+interface TracesIntelligencePageProps {
+  settings?: Partial<AppPluginSettings>;
+}
+
+export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const redactionPolicy = settingsToRedactionPolicy(settings);
+  const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
+  const { state: streamState, startStream, cancel } = useDiagnosticStream();
+
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
+  const [discoveredServices, setDiscoveredServices] = useState<string[]>([]);
   const [serviceFilter, setServiceFilter] = useState('');
+  const [operationFilter, setOperationFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<TraceStatusFilter>('all');
   const [minSlowMs, setMinSlowMs] = useState('500');
+  const [maxSlowMs, setMaxSlowMs] = useState('');
+  const [limit, setLimit] = useState('25');
+  const [traceId, setTraceId] = useState('');
+  const [customQuery, setCustomQuery] = useState('');
+  const [fromRange, setFromRange] = useState('now-1h');
+  const [toRange, setToRange] = useState('now');
+
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<TraceAnalysisResult | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     void listDatasourcesWithHealth(false).then((list) => {
@@ -37,26 +72,137 @@ export const TracesIntelligencePage: React.FC = () => {
     });
   }, []);
 
-  const analyzeTraces = async () => {
+  useEffect(() => {
+    const ds = datasources.find((d) => d.uid === selectedUid);
+    if (!ds) {
+      return;
+    }
+    let active = true;
+    void discoverTraceServices(ds.uid, ds.type).then((svcs) => {
+      if (active) {
+        setDiscoveredServices(svcs);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [datasources, selectedUid]);
+
+  const analyzeTraces = async (withAiDiagnosis = false) => {
     const ds = datasources.find((d) => d.uid === selectedUid);
     if (!ds) {
       return;
     }
     setRunning(true);
     setError(null);
+    setSaveMessage(null);
     try {
       const res = await runTracesIntelligence(
         ds.uid,
         ds.name,
         serviceFilter,
-        Math.max(50, Number(minSlowMs) || 500)
+        Math.max(10, Number(minSlowMs) || 500),
+        fromRange,
+        toRange,
+        {
+          operationFilter,
+          statusFilter,
+          maxDurationMs: maxSlowMs ? Number(maxSlowMs) : undefined,
+          limit: Number(limit) || 25,
+          traceId,
+          customQuery,
+          datasourceType: ds.type,
+        }
       );
       setResult(res);
+
+      if (withAiDiagnosis) {
+        const fallback: StructuredDiagnosticOutput = {
+          executiveSummary: `Analyzed ${res.tracesAnalyzed} trace(s) in ${ds.name} (${fromRange}..${toRange}): ${res.failedTracesCount} failed traces, P95=${res.p95DurationMs ?? 'N/A'}ms, max=${res.maxDurationMs ?? 'N/A'}ms.`,
+          overallSeverity: res.failedTracesCount > 0 ? 'critical' : res.spanIssues.length > 0 ? 'high' : 'info',
+          affectedResources: res.serviceStats?.map((ss) => ss.serviceName) || [ds.name],
+          confirmedObservations: [
+            ...res.correlatedSignals,
+            ...res.spanIssues.slice(0, 8).map((sp) => `${sp.serviceName}/${sp.operationName}: ${sp.durationMs}ms (${sp.statusCode})${sp.errorMessage ? ` - ${sp.errorMessage}` : ''}`),
+          ],
+          stronglySupportedConclusions: res.correlatedSignals,
+          possibleExplanations: [],
+          unknownInformation: [],
+          detectedIssues: res.spanIssues.slice(0, 8).map((sp) => ({
+            id: `${sp.traceId}-${sp.spanId}`,
+            title: `${sp.category.replace(/_/g, ' ')}: ${sp.serviceName} / ${sp.operationName}`,
+            severity: sp.category === 'failed_span' ? 'critical' : 'high',
+            affectedComponent: sp.serviceName,
+            category: sp.category === 'failed_span' ? 'error_spike' : 'latency_regression',
+            evidence: [`Trace ${sp.traceId}: ${sp.durationMs}ms status=${sp.statusCode}`],
+            likelyCause: sp.errorMessage || `High duration (${sp.durationMs}ms) in ${sp.category}.`,
+            confidence: 'confirmed',
+          })),
+          rootCauseHypotheses: [],
+          confidence: 'high',
+          operationalImpact: res.failedTracesCount > 0 ? 'Distributed request failures or downstream slowdowns observed.' : 'Latency profile captured.',
+          recommendedFixes: [],
+          suggestedQueries: [],
+          verificationSteps: [],
+          generatedBy: 'deterministic_fallback',
+          generatedAt: new Date().toISOString(),
+        };
+        const llmReady = Boolean(status.llm?.enabled && status.llm?.ok);
+        startStream(
+          {
+            title: `Trace Analysis: ${ds.name}${serviceFilter ? ` (${serviceFilter})` : ''}`,
+            taskType: 'traces',
+            evidencePayload: {
+              datasource: ds.name,
+              window: `${fromRange}..${toRange}`,
+              filters: { serviceFilter, operationFilter, statusFilter, minSlowMs, traceId },
+              serviceStats: res.serviceStats,
+              serviceDependencies: res.serviceDependencies,
+              spanIssues: res.spanIssues.slice(0, 25),
+            },
+            deterministicFindings: fallback,
+            modelTier: settings?.preferredModel ?? 'base',
+            timeoutMs: settings?.llmTimeoutMs ?? 60000,
+            maxContextTokens: settings?.maxContextTokens ?? 10000,
+            redactionPolicy,
+          },
+          fallback,
+          llmReady
+        );
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Trace analysis failed.');
     } finally {
       setRunning(false);
     }
+  };
+
+  const handleSaveReport = async () => {
+    if (!result || !streamState.structured) {
+      return;
+    }
+    const id = `traces-${result.datasourceUid}-${Date.now().toString(36)}`;
+    const report: InvestigationReport = {
+      id,
+      title: `Trace Intelligence: ${result.datasourceName}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      createdBy: status.capabilities?.userLogin || 'current-user',
+      orgId: status.capabilities?.orgId || 1,
+      kind: 'traces',
+      timeRange: { from: fromRange, to: toRange },
+      overallSeverity: streamState.structured.overallSeverity,
+      confidence: streamState.structured.confidence,
+      findings: [],
+      anomalies: [],
+      diagnosis: streamState.structured,
+      remediations: streamState.structured.recommendedFixes,
+      verificationSteps: streamState.structured.verificationSteps,
+      llmUsed: streamState.structured.generatedBy === 'llm',
+      mcpUsed: Boolean(status.mcp?.connected),
+    };
+    const ok = await saveInvestigationReport(report);
+    setSaveMessage(ok ? `Saved trace report "${id}".` : 'Failed to save trace report.');
   };
 
   return (
@@ -65,40 +211,132 @@ export const TracesIntelligencePage: React.FC = () => {
         <div>
           <h2 style={{ margin: 0 }}>Trace Intelligence</h2>
           <span className={s.muted}>
-            Inspect Tempo slow spans, failed spans, database/external API bottlenecks, and service dependencies
+            Inspect Tempo & Jaeger slow spans, failed spans, per-service P95 breakdown, DB/external bottlenecks, and TraceQL filters
           </span>
         </div>
+
+        <LlmStatusBanner
+          loading={status.loading}
+          llm={status.llm}
+          mcp={status.mcp}
+          redactionPolicy={redactionPolicy}
+        />
 
         <div className={s.card}>
           <InlineFieldRow>
             <InlineField label="Tracing Data Source">
               <Combobox
-                width={30}
+                width={26}
                 options={datasources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
                 value={selectedUid || null}
-                onChange={(opt) => setSelectedUid(opt?.value || '')}
-                placeholder="No Tempo/tracing data source found"
+                onChange={(opt) => {
+                  const val = opt?.value || '';
+                  setSelectedUid(val);
+                  if (!val) {
+                    setDiscoveredServices([]);
+                  }
+                }}
+                placeholder="No Tempo/Jaeger data source found"
               />
             </InlineField>
-            <InlineField label="Service Name (Optional)">
+            {discoveredServices.length > 0 && (
+              <InlineField label="Discovered Service">
+                <Combobox
+                  width={22}
+                  options={[
+                    { label: 'All Services', value: '' },
+                    ...discoveredServices.map((sv) => ({ label: sv, value: sv })),
+                  ]}
+                  value={discoveredServices.includes(serviceFilter) ? serviceFilter : ''}
+                  onChange={(opt) => setServiceFilter(opt?.value || '')}
+                />
+              </InlineField>
+            )}
+            <InlineField label="Service Filter">
               <Input
-                width={22}
+                width={20}
                 value={serviceFilter}
                 onChange={(e) => setServiceFilter(e.currentTarget.value)}
                 placeholder="e.g. payment-service"
               />
             </InlineField>
-            <InlineField label="Slow Span Threshold (ms)">
+            <TimeRangeSelector
+              from={fromRange}
+              to={toRange}
+              onChange={(f, t) => {
+                setFromRange(f);
+                setToRange(t);
+              }}
+            />
+          </InlineFieldRow>
+
+          <InlineFieldRow>
+            <InlineField label="Span / Operation">
               <Input
-                width={12}
-                type="number"
-                value={minSlowMs}
-                onChange={(e) => setMinSlowMs(e.currentTarget.value)}
+                width={20}
+                value={operationFilter}
+                onChange={(e) => setOperationFilter(e.currentTarget.value)}
+                placeholder="e.g. POST /charge"
               />
             </InlineField>
-            <Button icon="sitemap" onClick={() => void analyzeTraces()} disabled={!selectedUid || running}>
-              {running ? 'Analyzing Traces...' : 'Analyze Traces'}
+            <InlineField label="Status / Focus">
+              <Combobox
+                width={18}
+                options={[
+                  { label: 'All Spans', value: 'all' },
+                  { label: 'Errors Only', value: 'errors_only' },
+                  { label: 'Slow Spans Only', value: 'slow_only' },
+                  { label: 'DB Bottlenecks', value: 'db_only' },
+                  { label: 'External HTTP/RPC', value: 'external_only' },
+                ]}
+                value={statusFilter}
+                onChange={(opt) => setStatusFilter((opt?.value as TraceStatusFilter) || 'all')}
+              />
+            </InlineField>
+            <InlineField label="Min ms">
+              <Input width={10} type="number" value={minSlowMs} onChange={(e) => setMinSlowMs(e.currentTarget.value)} />
+            </InlineField>
+            <InlineField label="Max ms">
+              <Input width={10} type="number" value={maxSlowMs} placeholder="Any" onChange={(e) => setMaxSlowMs(e.currentTarget.value)} />
+            </InlineField>
+            <InlineField label="Limit">
+              <Combobox
+                width={10}
+                options={[
+                  { label: '10', value: '10' },
+                  { label: '25', value: '25' },
+                  { label: '50', value: '50' },
+                  { label: '100', value: '100' },
+                ]}
+                value={limit}
+                onChange={(opt) => setLimit(opt?.value || '25')}
+              />
+            </InlineField>
+          </InlineFieldRow>
+
+          <InlineFieldRow>
+            <InlineField label="Trace ID (Optional)">
+              <Input width={24} value={traceId} onChange={(e) => setTraceId(e.currentTarget.value)} placeholder="Direct trace lookup..." />
+            </InlineField>
+            <InlineField label="Custom TraceQL (Optional)" grow>
+              <Input
+                width={36}
+                value={customQuery}
+                onChange={(e) => setCustomQuery(e.currentTarget.value)}
+                placeholder='{status=error && duration>500ms}'
+              />
+            </InlineField>
+            <Button icon="sitemap" onClick={() => void analyzeTraces(false)} disabled={!selectedUid || running}>
+              {running ? 'Searching...' : 'Analyze Traces'}
             </Button>
+            <Button variant="primary" icon="comments-alt" onClick={() => void analyzeTraces(true)} disabled={!selectedUid || running}>
+              Analyze + AI Bottlenecks
+            </Button>
+            {streamState.status === 'streaming' && (
+              <Button variant="destructive" icon="times" onClick={cancel}>
+                Cancel AI
+              </Button>
+            )}
           </InlineFieldRow>
         </div>
 
@@ -111,7 +349,7 @@ export const TracesIntelligencePage: React.FC = () => {
         {running && (
           <Stack direction="row" gap={1} alignItems="center">
             <Spinner />
-            <span>Searching Tempo traces and inspecting span latencies...</span>
+            <span>Searching traces and inspecting span latencies...</span>
           </Stack>
         )}
 
@@ -146,6 +384,32 @@ export const TracesIntelligencePage: React.FC = () => {
               </Alert>
             )}
 
+            {result.serviceStats && result.serviceStats.length > 0 && (
+              <div className={s.card}>
+                <h4 style={{ marginTop: 0 }}>Per-Service Latency & Error Breakdown ({result.serviceStats.length})</h4>
+                <Stack direction="column" gap={0.5}>
+                  {result.serviceStats.map((sv) => (
+                    <div
+                      key={sv.serviceName}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        borderBottom: '1px solid rgba(128,128,128,0.15)',
+                        paddingBottom: 4,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <strong>{sv.serviceName}</strong>
+                      <span className={s.muted}>
+                        spans={sv.spanCount} • errors={sv.errorCount} • P95={sv.p95Ms}ms • max={sv.maxMs}ms
+                      </span>
+                    </div>
+                  ))}
+                </Stack>
+              </div>
+            )}
+
             <div className={s.grid2}>
               <div className={s.card}>
                 <h4 style={{ marginTop: 0 }}>Service Dependency Edges ({result.serviceDependencies.length})</h4>
@@ -165,7 +429,7 @@ export const TracesIntelligencePage: React.FC = () => {
               <div className={s.card}>
                 <h4 style={{ marginTop: 0 }}>Slow & Failed Spans ({result.spanIssues.length})</h4>
                 {result.spanIssues.length === 0 ? (
-                  <p className={s.muted}>No slow or failed spans exceeding threshold.</p>
+                  <p className={s.muted}>No slow or failed spans matched the active filters.</p>
                 ) : (
                   <Stack direction="column" gap={1}>
                     {result.spanIssues.map((sp) => (
@@ -184,6 +448,12 @@ export const TracesIntelligencePage: React.FC = () => {
                 )}
               </div>
             </div>
+
+            <DiagnosticResultView
+              streamProgress={streamState}
+              onSaveReport={() => void handleSaveReport()}
+              reportSavedMessage={saveMessage}
+            />
           </>
         )}
       </div>

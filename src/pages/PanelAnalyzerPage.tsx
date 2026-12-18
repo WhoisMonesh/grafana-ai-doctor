@@ -7,10 +7,12 @@ import {
   Combobox,
   InlineField,
   InlineFieldRow,
+  LinkButton,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
+import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { analyzeDashboardSnapshot, inspectPanel } from '../features/dashboard-analysis/healthScoreEngine';
@@ -32,6 +34,7 @@ import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 interface PanelAnalyzerPageProps {
   settings?: Partial<AppPluginSettings>;
@@ -47,6 +50,8 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
   const [selectedPanelId, setSelectedPanelId] = useState<number | null>(null);
+  const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
+  const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [activePanel, setActivePanel] = useState<PanelSnapshot | null>(null);
   const [panelFindings, setPanelFindings] = useState<PanelDiagnosticFinding[]>([]);
@@ -59,10 +64,18 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
     const params = new URLSearchParams(location.search);
     const paramUid = params.get('dashboardUid');
     const paramPanelId = params.get('panelId') ? Number(params.get('panelId')) : null;
+    const paramFrom = params.get('from');
+    const paramTo = params.get('to');
 
     void listDashboards('', 80)
       .then((list) => {
         setDashboards(list);
+        if (paramFrom) {
+          setFromRange(paramFrom);
+        }
+        if (paramTo) {
+          setToRange(paramTo);
+        }
         if (paramUid) {
           setSelectedUid(paramUid);
           if (paramPanelId !== null && !Number.isNaN(paramPanelId)) {
@@ -90,6 +103,13 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
         }
         setSnapshot(snap);
         setError(null);
+        const params = new URLSearchParams(location.search);
+        if (!params.get('from') && snap.timeRange?.from) {
+          setFromRange(snap.timeRange.from);
+        }
+        if (!params.get('to') && snap.timeRange?.to) {
+          setToRange(snap.timeRange.to);
+        }
         if (snap.panels.length > 0) {
           setSelectedPanelId((prev) =>
             prev !== null && snap.panels.some((p) => p.id === prev) ? prev : snap.panels[0].id
@@ -104,7 +124,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
     return () => {
       active = false;
     };
-  }, [selectedUid]);
+  }, [location.search, selectedUid]);
 
   const runPanelTroubleshooting = useCallback(async () => {
     if (!selectedUid || selectedPanelId === null) {
@@ -114,14 +134,10 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
     setError(null);
     setSaveMessage(null);
     try {
-      const params = new URLSearchParams(location.search);
-      const fromOverride = params.get('from') || undefined;
-      const toOverride = params.get('to') || undefined;
-
       const fullSnap = await collectDashboardSnapshot(selectedUid, {
         executeQueries: true,
-        fromOverride,
-        toOverride,
+        fromOverride: fromRange || 'now-1h',
+        toOverride: toRange || 'now',
       });
 
       const extCtx = getActivePanelExtensionContext(selectedUid, selectedPanelId);
@@ -130,11 +146,18 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
         throw new Error(`Panel #${selectedPanelId} not found on dashboard.`);
       }
 
-      // If arriving directly from DashboardPanelMenu with live PanelData frames, enrich if query execution was empty
-      if (extCtx?.data?.series && extCtx.data.series.length > 0 && foundPanel.frames.length === 0) {
-        foundPanel.frames = extCtx.data.series;
-        foundPanel.dataSummary = summarizeDataFrames(extCtx.data.series);
-        foundPanel.executionStatus = extCtx.data.errors?.length ? 'error' : 'ok';
+      // If arriving from an active panel that has already rendered live DataFrames cleanly, prefer live frames when background re-query failed or was empty
+      if (extCtx?.data?.series && extCtx.data.series.length > 0) {
+        const hasLiveErrors = Boolean(extCtx.data.errors && extCtx.data.errors.length > 0);
+        if (!hasLiveErrors && (foundPanel.executionStatus === 'error' || foundPanel.frames.length === 0)) {
+          foundPanel.frames = extCtx.data.series;
+          foundPanel.dataSummary = summarizeDataFrames(extCtx.data.series);
+          foundPanel.executionStatus = foundPanel.dataSummary.totalRows > 0 ? 'ok' : 'empty';
+          if (foundPanel.queryErrors.length > 0) {
+            foundPanel.partialQueryWarnings = [...foundPanel.queryErrors];
+            foundPanel.queryErrors = [];
+          }
+        }
       }
 
       const findings = inspectPanel(foundPanel);
@@ -161,24 +184,30 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
               description: foundPanel.description,
               type: foundPanel.type,
               datasource: foundPanel.datasourceRef,
-              targets: foundPanel.targets,
+              targets: foundPanel.targets.map((t) => ({ refId: t.refId, rawExpr: t.rawExpr, hidden: t.hidden })),
               transformationsCount: foundPanel.transformationsCount,
               unit: foundPanel.unit,
               thresholdsSummary: foundPanel.thresholdsSummary,
               timeRange: foundPanel.timeRange,
               executionStatus: foundPanel.executionStatus,
               queryErrors: foundPanel.queryErrors,
+              partialQueryWarnings: foundPanel.partialQueryWarnings,
               dataSummary: foundPanel.dataSummary,
             },
             relatedPanels: fullSnap.panels
               .filter((p) => p.id !== foundPanel.id)
-              .slice(0, 6)
-              .map((p) => ({ id: p.id, title: p.title, status: p.executionStatus })),
+              .slice(0, 8)
+              .map((p) => ({
+                id: p.id,
+                title: p.title,
+                status: p.executionStatus,
+                topSeries: p.dataSummary.numericStats[0],
+              })),
           },
           deterministicFindings: findings,
           modelTier: settings?.preferredModel ?? 'base',
           timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 6000,
+          maxContextTokens: settings?.maxContextTokens ?? 10000,
           redactionPolicy,
         },
         fallback,
@@ -189,7 +218,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
     } finally {
       setLoading(false);
     }
-  }, [location.search, redactionPolicy, selectedPanelId, selectedUid, settings, startStream, status.llm]);
+  }, [fromRange, redactionPolicy, selectedPanelId, selectedUid, settings, startStream, status.llm, toRange]);
 
   const handleCopyQuery = async (expr: string) => {
     try {
@@ -239,7 +268,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
         <div>
           <h2 style={{ margin: 0 }}>Panel Analyzer</h2>
           <span className={s.muted}>
-            Inspect panel configuration, queries, transformations, units, thresholds, data frames, and receive non-destructive fix recommendations
+            Inspect panel configuration, queries, transformations, units, thresholds, labeled data frames, and deep-dive fixes
           </span>
         </div>
 
@@ -254,7 +283,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
           <InlineFieldRow>
             <InlineField label="Dashboard">
               <Combobox
-                width={34}
+                width={30}
                 options={dashboards.map((d) => ({ label: d.title, value: d.uid }))}
                 value={selectedUid || null}
                 onChange={(opt) => setSelectedUid(opt?.value || '')}
@@ -262,7 +291,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
             </InlineField>
             <InlineField label="Panel">
               <Combobox
-                width={34}
+                width={30}
                 options={(snapshot?.panels ?? []).map((p) => ({
                   label: `#${p.id} ${p.title}`,
                   value: String(p.id),
@@ -271,6 +300,14 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                 onChange={(opt) => setSelectedPanelId(opt?.value ? Number(opt.value) : null)}
               />
             </InlineField>
+            <TimeRangeSelector
+              from={fromRange}
+              to={toRange}
+              onChange={(f, t) => {
+                setFromRange(f);
+                setToRange(t);
+              }}
+            />
             <Button
               icon="bug"
               onClick={() => void runPanelTroubleshooting()}
@@ -278,6 +315,15 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
             >
               {loading ? 'Analyzing Panel...' : 'Analyze Panel'}
             </Button>
+            {selectedUid && selectedPanelId !== null && (
+              <LinkButton
+                variant="secondary"
+                icon="search"
+                href={`${PLUGIN_BASE_URL}/${ROUTES.RCA}?dashboardUid=${encodeURIComponent(selectedUid)}&panelId=${selectedPanelId}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+              >
+                Deep-Dive RCA
+              </LinkButton>
+            )}
             {streamState.status === 'streaming' && (
               <Button variant="destructive" icon="times" onClick={cancel}>
                 Cancel Stream
@@ -310,7 +356,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                   <li><strong>Time Range:</strong> {activePanel.timeRange.from} → {activePanel.timeRange.to}</li>
                   <li><strong>Transformations:</strong> {activePanel.transformationsCount}</li>
                   <li><strong>Unit / Thresholds:</strong> {activePanel.unit || 'None'} / {activePanel.thresholdsSummary || 'None'}</li>
-                  <li><strong>Execution Status:</strong> {activePanel.executionStatus} ({activePanel.dataSummary.totalRows} rows, {activePanel.dataSummary.nullValueCount} nulls)</li>
+                  <li><strong>Execution Status:</strong> {activePanel.executionStatus} ({activePanel.dataSummary.totalRows} rows across {activePanel.dataSummary.frameCount} series, {activePanel.dataSummary.nullValueCount} nulls)</li>
                 </ul>
               </div>
 
@@ -338,6 +384,34 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                 )}
               </div>
             </div>
+
+            {activePanel.dataSummary.numericStats.length > 0 && (
+              <div className={s.card}>
+                <h4 style={{ marginTop: 0 }}>
+                  Observed Series & Labels ({activePanel.dataSummary.numericStats.length})
+                </h4>
+                <Stack direction="column" gap={0.5}>
+                  {activePanel.dataSummary.numericStats.slice(0, 15).map((ns, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        borderBottom: '1px solid rgba(128,128,128,0.15)',
+                        paddingBottom: 4,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <code>{ns.fieldName}</code>
+                      <span className={s.muted}>
+                        latest={ns.latest ?? 'N/A'} • max={ns.max ?? 'N/A'} • p95={ns.p95 ?? 'N/A'} • mean={ns.mean ?? 'N/A'} • min={ns.min ?? 'N/A'} ({ns.count} pts)
+                      </span>
+                    </div>
+                  ))}
+                </Stack>
+              </div>
+            )}
 
             <DiagnosticResultView
               streamProgress={streamState}

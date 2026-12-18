@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -7,6 +8,7 @@ import {
   Combobox,
   InlineField,
   InlineFieldRow,
+  Input,
   Spinner,
   Stack,
   useStyles2,
@@ -15,19 +17,25 @@ import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-d
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { listDashboards } from '../services/grafana/grafanaApi';
+import { executePanelQueries, resolveTimeRangeMs } from '../services/datasource/datasourceService';
+import { listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
+  AnomalyAlgorithm,
   AnomalySensitivity,
   AppPluginSettings,
   DashboardSummaryItem,
+  DatasourceHealthItem,
   DetectedAnomaly,
+  InvestigationReport,
+  PanelSnapshot,
   StructuredDiagnosticOutput,
 } from '../types';
 import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 interface AnomalyDetectionPageProps {
   settings?: Partial<AppPluginSettings>;
@@ -35,66 +43,159 @@ interface AnomalyDetectionPageProps {
 
 export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const location = useLocation();
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
 
+  const [scanMode, setScanMode] = useState<'dashboard' | 'adhoc'>('dashboard');
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
+  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
+  const [panels, setPanels] = useState<PanelSnapshot[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
+  const [selectedPanelId, setSelectedPanelId] = useState('all');
+  const [selectedDsUid, setSelectedDsUid] = useState('');
+  const [adhocQuery, setAdhocQuery] = useState('rate(http_requests_total[5m])');
   const [sensitivity, setSensitivity] = useState<AnomalySensitivity>(settings?.anomalySensitivity ?? 'medium');
-  const [windowMinutes, setWindowMinutes] = useState<number>(60);
+  const [algorithm, setAlgorithm] = useState<AnomalyAlgorithm>('combined');
+  const [baselineRatio, setBaselineRatio] = useState('0.7');
+  const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
+  const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
+
+  const [severityFilter, setSeverityFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [seriesSearch, setSeriesSearch] = useState('');
+
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [anomalies, setAnomalies] = useState<DetectedAnomaly[]>([]);
   const [scannedPanels, setScannedPanels] = useState(0);
+  const [scanLabel, setScanLabel] = useState('');
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    void listDashboards('', 80).then((list) => {
+    const params = new URLSearchParams(location.search);
+    const paramUid = params.get('dashboardUid');
+    const paramFrom = params.get('from');
+    const paramTo = params.get('to');
+
+    void Promise.all([listDashboards('', 80), listDatasourcesWithHealth(false)]).then(([list, dsList]) => {
       setDashboards(list);
-      if (list.length > 0) {
+      setDatasources(dsList);
+      if (paramFrom) {
+        setFromRange(paramFrom);
+      }
+      if (paramTo) {
+        setToRange(paramTo);
+      }
+      if (paramUid) {
+        setSelectedUid(paramUid);
+      } else if (list.length > 0 && !selectedUid) {
         setSelectedUid(list[0].uid);
       }
+      const prom = dsList.find((d) => /prom|mimir|influx|graphite|cloudwatch/i.test(d.type)) ?? dsList[0];
+      if (prom) {
+        setSelectedDsUid(prom.uid);
+      }
     });
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
 
-  const runScan = async () => {
+  useEffect(() => {
     if (!selectedUid) {
       return;
     }
+    let active = true;
+    void collectDashboardSnapshot(selectedUid, { executeQueries: false })
+      .then((snap) => {
+        if (active) {
+          setPanels(snap.panels);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setPanels([]);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedUid]);
+
+  const runScan = async () => {
     setRunning(true);
     setError(null);
+    setSaveMessage(null);
     try {
-      const snap = await collectDashboardSnapshot(selectedUid, {
-        executeQueries: true,
-        fromOverride: `now-${windowMinutes}m`,
-        toOverride: 'now',
-      });
-      const cfg = getAnomalyConfig(sensitivity, windowMinutes);
-      const found = snap.panels.flatMap((p) => detectAnomaliesInFrames(p.frames, cfg, p.title));
-      setScannedPanels(snap.panels.length);
+      const { fromMs, toMs } = resolveTimeRangeMs(fromRange, toRange);
+      const windowMinutes = Math.max(5, Math.round((toMs - fromMs) / 60_000));
+      const cfg = getAnomalyConfig(sensitivity, windowMinutes, algorithm, Number(baselineRatio) || 0.7);
+
+      let found: DetectedAnomaly[] = [];
+      let labelTitle = '';
+      let panelCount = 0;
+
+      if (scanMode === 'adhoc') {
+        const ds = datasources.find((d) => d.uid === selectedDsUid);
+        if (!ds) {
+          throw new Error('Select a data source for ad-hoc anomaly detection.');
+        }
+        const outcome = await executePanelQueries(
+          [{ refId: 'A', datasourceUid: ds.uid, datasourceType: ds.type, rawExpr: adhocQuery }],
+          ds.uid,
+          fromRange,
+          toRange
+        );
+        if (outcome.status === 'error' && outcome.frames.length === 0) {
+          throw new Error(outcome.errors.join('; ') || 'Ad-hoc anomaly query failed.');
+        }
+        found = detectAnomaliesInFrames(outcome.frames, cfg, adhocQuery);
+        panelCount = 1;
+        labelTitle = `${ds.name}: ${adhocQuery}`;
+      } else {
+        if (!selectedUid) {
+          return;
+        }
+        const snap = await collectDashboardSnapshot(selectedUid, {
+          executeQueries: true,
+          fromOverride: fromRange || 'now-1h',
+          toOverride: toRange || 'now',
+        });
+        const targetPanels =
+          selectedPanelId !== 'all' ? snap.panels.filter((p) => String(p.id) === selectedPanelId) : snap.panels;
+        found = targetPanels.flatMap((p) => detectAnomaliesInFrames(p.frames, cfg, p.title, p.unit));
+        panelCount = targetPanels.length;
+        labelTitle = snap.title;
+      }
+
+      setScannedPanels(panelCount);
+      setScanLabel(labelTitle);
       setAnomalies(found);
 
       const fallback: StructuredDiagnosticOutput = {
-        executiveSummary: `Statistical anomaly scan (sensitivity=${sensitivity}, window=${windowMinutes}m) inspected ${snap.panels.length} panel(s) and detected ${found.length} numerical anomaly event(s).`,
+        executiveSummary: `Anomaly scan (mode=${scanMode}, algorithm=${algorithm}, sensitivity=${sensitivity}, window=${fromRange}..${toRange}) inspected ${panelCount} target(s) and detected ${found.length} event(s).`,
         overallSeverity: found.some((a) => a.severity === 'critical') ? 'critical' : found.length > 0 ? 'high' : 'info',
-        affectedResources: Array.from(new Set(found.map((a) => a.panelTitle || a.seriesName))),
-        confirmedObservations: found.slice(0, 10).map((a) => `[${a.type}] ${a.panelTitle}: ${a.evidence}`),
+        affectedResources: Array.from(new Set(found.map((a) => `${a.panelTitle || ''} :: ${a.seriesName}`))).slice(0, 15),
+        confirmedObservations: found.slice(0, 12).map((a) => `[${a.severity.toUpperCase()} • ${a.type}] ${a.panelTitle}: ${a.evidence}`),
         stronglySupportedConclusions: [],
         possibleExplanations: [],
-        unknownInformation: ['Numerical detectors describe historical deviations; they do not predict future values.'],
-        detectedIssues: found.map((a) => ({
+        unknownInformation: ['Numerical detectors describe historical deviations and capacity saturation; they do not forecast future values.'],
+        detectedIssues: found.slice(0, 15).map((a) => ({
           id: a.id,
-          title: `${a.type.replace(/_/g, ' ')} in ${a.seriesName}`,
+          title: `${a.type.replace(/_/g, ' ')} on ${a.seriesName}`,
           severity: a.severity,
           affectedComponent: a.panelTitle || a.seriesName,
-          category: 'anomaly',
+          category: a.type === 'resource_saturation' ? 'saturation' : 'anomaly',
           evidence: [a.evidence],
-          likelyCause: 'Statistical deviation detected against baseline window.',
+          likelyCause:
+            a.type === 'resource_saturation'
+              ? `Capacity utilization exceeded threshold on ${a.seriesName}.`
+              : 'Statistical deviation detected against baseline window.',
           confidence: 'confirmed',
         })),
         rootCauseHypotheses: [],
         confidence: 'confirmed',
-        operationalImpact: found.length > 0 ? 'One or more time series deviated significantly from baseline.' : 'No statistical anomalies detected.',
+        operationalImpact: found.length > 0 ? 'One or more labeled time series show saturation or significant statistical deviation.' : 'No statistical or saturation anomalies detected.',
         recommendedFixes: [],
         suggestedQueries: [],
         verificationSteps: [],
@@ -105,13 +206,13 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
       const llmReady = Boolean(status.llm?.enabled && status.llm?.ok && found.length > 0);
       startStream(
         {
-          title: `Anomaly Scan: ${snap.title}`,
+          title: `Anomaly Scan: ${labelTitle}`,
           taskType: 'anomaly',
-          evidencePayload: { dashboard: snap.title, config: cfg, anomalies: found },
+          evidencePayload: { target: labelTitle, config: cfg, window: `${fromRange}..${toRange}`, anomalies: found.slice(0, 30) },
           deterministicFindings: fallback,
           modelTier: settings?.preferredModel ?? 'base',
           timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 6000,
+          maxContextTokens: settings?.maxContextTokens ?? 10000,
           redactionPolicy,
         },
         fallback,
@@ -124,13 +225,60 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
     }
   };
 
+  const handleSaveReport = async () => {
+    if (!streamState.structured) {
+      return;
+    }
+    const id = `anom-${Date.now().toString(36)}`;
+    const report: InvestigationReport = {
+      id,
+      title: `Anomaly Scan: ${scanLabel || 'Custom Query'}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      createdBy: status.capabilities?.userLogin || 'current-user',
+      orgId: status.capabilities?.orgId || 1,
+      kind: 'anomaly',
+      dashboardUid: scanMode === 'dashboard' ? selectedUid : undefined,
+      timeRange: { from: fromRange, to: toRange },
+      overallSeverity: streamState.structured.overallSeverity,
+      confidence: streamState.structured.confidence,
+      findings: [],
+      anomalies,
+      diagnosis: streamState.structured,
+      remediations: streamState.structured.recommendedFixes,
+      verificationSteps: streamState.structured.verificationSteps,
+      llmUsed: streamState.structured.generatedBy === 'llm',
+      mcpUsed: Boolean(status.mcp?.connected),
+    };
+    const ok = await saveInvestigationReport(report);
+    setSaveMessage(ok ? `Saved anomaly report "${id}".` : 'Failed to save anomaly report.');
+  };
+
+  const visibleAnomalies = anomalies.filter((a) => {
+    if (severityFilter !== 'all' && a.severity !== severityFilter) {
+      return false;
+    }
+    if (typeFilter !== 'all' && a.type !== typeFilter) {
+      return false;
+    }
+    if (seriesSearch.trim()) {
+      const q = seriesSearch.trim().toLowerCase();
+      return (
+        a.seriesName.toLowerCase().includes(q) ||
+        (a.panelTitle ?? '').toLowerCase().includes(q) ||
+        a.evidence.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
   return (
     <PluginPage>
       <div className={s.pageContainer} data-testid="anomaly-detection-page">
         <div>
           <h2 style={{ margin: 0 }}>Statistical Anomaly Detection</h2>
           <span className={s.muted}>
-            Robust MAD & Z-score spike/drop detection, baseline shifts, missing telemetry, and sustained breach detectors over live panel data frames
+            Detect MAD & Z-score spikes/drops, baseline shifts, flatline saturation (e.g. 100% disk), and missing telemetry on dashboards or custom queries
           </span>
         </div>
 
@@ -143,12 +291,83 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
 
         <div className={s.card}>
           <InlineFieldRow>
-            <InlineField label="Dashboard">
+            <InlineField label="Scan Source">
               <Combobox
-                width={34}
-                options={dashboards.map((d) => ({ label: d.title, value: d.uid }))}
-                value={selectedUid || null}
-                onChange={(opt) => setSelectedUid(opt?.value || '')}
+                width={20}
+                options={[
+                  { label: 'Dashboard Panels', value: 'dashboard' },
+                  { label: 'Ad-hoc Metric Query', value: 'adhoc' },
+                ]}
+                value={scanMode}
+                onChange={(opt) => setScanMode((opt?.value as 'dashboard' | 'adhoc') || 'dashboard')}
+              />
+            </InlineField>
+            {scanMode === 'dashboard' ? (
+              <>
+                <InlineField label="Dashboard">
+                  <Combobox
+                    width={28}
+                    options={dashboards.map((d) => ({ label: d.title, value: d.uid }))}
+                    value={selectedUid || null}
+                    onChange={(opt) => {
+                      const val = opt?.value || '';
+                      setSelectedUid(val);
+                      setSelectedPanelId('all');
+                      if (!val) {
+                        setPanels([]);
+                      }
+                    }}
+                  />
+                </InlineField>
+                <InlineField label="Panel">
+                  <Combobox
+                    width={24}
+                    options={[
+                      { label: 'All Panels', value: 'all' },
+                      ...panels.map((p) => ({ label: `#${p.id} ${p.title}`, value: String(p.id) })),
+                    ]}
+                    value={selectedPanelId}
+                    onChange={(opt) => setSelectedPanelId(opt?.value || 'all')}
+                  />
+                </InlineField>
+              </>
+            ) : (
+              <>
+                <InlineField label="Data Source">
+                  <Combobox
+                    width={24}
+                    options={datasources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
+                    value={selectedDsUid || null}
+                    onChange={(opt) => setSelectedDsUid(opt?.value || '')}
+                  />
+                </InlineField>
+                <InlineField label="Metric Query" grow>
+                  <Input width={36} value={adhocQuery} onChange={(e) => setAdhocQuery(e.currentTarget.value)} />
+                </InlineField>
+              </>
+            )}
+            <TimeRangeSelector
+              from={fromRange}
+              to={toRange}
+              onChange={(f, t) => {
+                setFromRange(f);
+                setToRange(t);
+              }}
+            />
+          </InlineFieldRow>
+
+          <InlineFieldRow>
+            <InlineField label="Algorithm">
+              <Combobox
+                width={26}
+                options={[
+                  { label: 'Combined (MAD + Z + Saturation)', value: 'combined' },
+                  { label: 'MAD Robust Z-Score', value: 'mad' },
+                  { label: 'Classical Z-Score', value: 'zscore' },
+                  { label: 'Saturation & Missing Only', value: 'saturation_only' },
+                ]}
+                value={algorithm}
+                onChange={(opt) => setAlgorithm((opt?.value as AnomalyAlgorithm) || 'combined')}
               />
             </InlineField>
             <InlineField label="Sensitivity">
@@ -158,24 +377,29 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
                   { label: 'Low (4.0σ)', value: 'low' },
                   { label: 'Medium (3.0σ)', value: 'medium' },
                   { label: 'High (2.2σ)', value: 'high' },
+                  { label: 'Strict (1.8σ)', value: 'strict' },
                 ]}
                 value={sensitivity}
                 onChange={(opt) => setSensitivity((opt?.value as AnomalySensitivity) || 'medium')}
               />
             </InlineField>
-            <InlineField label="Window">
+            <InlineField label="Baseline Split">
               <Combobox
-                width={16}
+                width={18}
                 options={[
-                  { label: '30 minutes', value: '30' },
-                  { label: '1 hour', value: '60' },
-                  { label: '6 hours', value: '360' },
+                  { label: 'First 50% vs 50%', value: '0.5' },
+                  { label: 'First 70% vs 30%', value: '0.7' },
+                  { label: 'First 80% vs 20%', value: '0.8' },
                 ]}
-                value={String(windowMinutes)}
-                onChange={(opt) => setWindowMinutes(Number(opt?.value || 60))}
+                value={baselineRatio}
+                onChange={(opt) => setBaselineRatio(opt?.value || '0.7')}
               />
             </InlineField>
-            <Button icon="exclamation-triangle" onClick={() => void runScan()} disabled={!selectedUid || running}>
+            <Button
+              icon="exclamation-triangle"
+              onClick={() => void runScan()}
+              disabled={(scanMode === 'dashboard' ? !selectedUid : !selectedDsUid) || running}
+            >
               {running ? 'Scanning Time Series...' : 'Detect Anomalies'}
             </Button>
             {streamState.status === 'streaming' && (
@@ -195,20 +419,63 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
         {running && (
           <Stack direction="row" gap={1} alignItems="center">
             <Spinner />
-            <span>Evaluating panel time series statistics...</span>
+            <span>Evaluating panel time series statistics and saturation thresholds...</span>
           </Stack>
         )}
 
         {scannedPanels > 0 && (
           <div className={s.card}>
-            <h4 style={{ marginTop: 0 }}>
-              Detected Anomalies ({anomalies.length} across {scannedPanels} panel(s))
-            </h4>
-            {anomalies.length === 0 ? (
-              <p className={s.muted}>No statistical anomalies exceeded the {sensitivity} sensitivity threshold.</p>
+            <div className={s.cardHeader}>
+              <h4 style={{ margin: 0 }}>
+                Detected Anomalies ({visibleAnomalies.length} shown of {anomalies.length} total across {scannedPanels} target(s))
+              </h4>
+              <InlineFieldRow>
+                <InlineField label="Severity">
+                  <Combobox
+                    width={14}
+                    options={[
+                      { label: 'All', value: 'all' },
+                      { label: 'Critical', value: 'critical' },
+                      { label: 'High', value: 'high' },
+                      { label: 'Medium', value: 'medium' },
+                      { label: 'Low', value: 'low' },
+                    ]}
+                    value={severityFilter}
+                    onChange={(opt) => setSeverityFilter(opt?.value || 'all')}
+                  />
+                </InlineField>
+                <InlineField label="Type">
+                  <Combobox
+                    width={20}
+                    options={[
+                      { label: 'All Types', value: 'all' },
+                      { label: 'Resource Saturation', value: 'resource_saturation' },
+                      { label: 'Sudden Spike', value: 'sudden_spike' },
+                      { label: 'Sudden Drop', value: 'sudden_drop' },
+                      { label: 'Baseline Deviation', value: 'baseline_deviation' },
+                      { label: 'Missing Telemetry', value: 'missing_telemetry' },
+                      { label: 'Repeated Failure', value: 'repeated_failure' },
+                    ]}
+                    value={typeFilter}
+                    onChange={(opt) => setTypeFilter(opt?.value || 'all')}
+                  />
+                </InlineField>
+                <InlineField label="Search Labels">
+                  <Input
+                    width={20}
+                    value={seriesSearch}
+                    onChange={(e) => setSeriesSearch(e.currentTarget.value)}
+                    placeholder="e.g. Z:, credit-cards"
+                  />
+                </InlineField>
+              </InlineFieldRow>
+            </div>
+
+            {visibleAnomalies.length === 0 ? (
+              <p className={s.muted}>No anomalies matched the current sensitivity or result filters.</p>
             ) : (
               <Stack direction="column" gap={1}>
-                {anomalies.map((a) => (
+                {visibleAnomalies.map((a) => (
                   <div key={a.id} style={{ borderBottom: '1px solid rgba(128,128,128,0.2)', paddingBottom: 8 }}>
                     <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
                       <SeverityBadge severity={a.severity} />
@@ -216,7 +483,10 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
                       <strong>{a.panelTitle || a.seriesName}</strong>
                       <span className={s.muted}>{a.timestamp}</span>
                     </Stack>
-                    <div className={s.muted} style={{ marginTop: 4 }}>
+                    <div style={{ marginTop: 4 }}>
+                      <code>{a.seriesName}</code>
+                    </div>
+                    <div className={s.muted} style={{ marginTop: 2 }}>
                       {a.evidence}
                     </div>
                   </div>
@@ -226,7 +496,11 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
           </div>
         )}
 
-        <DiagnosticResultView streamProgress={streamState} />
+        <DiagnosticResultView
+          streamProgress={streamState}
+          onSaveReport={() => void handleSaveReport()}
+          reportSavedMessage={saveMessage}
+        />
       </div>
     </PluginPage>
   );

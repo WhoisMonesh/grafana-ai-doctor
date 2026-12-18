@@ -40,8 +40,8 @@ export async function collectDashboardSnapshot(
       const title = String(rawPanel.title ?? `Panel ${id}`);
       const description = rawPanel.description ? String(rawPanel.description) : undefined;
       const type = String(rawPanel.type ?? 'unknown');
-      const datasourceRef = normalizeDatasourceRef(rawPanel.datasource);
-      const targets = extractPanelTargets(rawPanel.targets, datasourceRef?.uid, datasourceRef?.type);
+      const datasourceRef = normalizeDatasourceRef(rawPanel.datasource, scopedVars);
+      const targets = extractPanelTargets(rawPanel.targets, datasourceRef?.uid, datasourceRef?.type, scopedVars);
       const transformations = Array.isArray(rawPanel.transformations) ? rawPanel.transformations : [];
       const fieldConfig = (rawPanel.fieldConfig as { defaults?: Record<string, unknown> } | undefined)?.defaults;
       const unit = fieldConfig?.unit ? String(fieldConfig.unit) : undefined;
@@ -61,6 +61,7 @@ export async function collectDashboardSnapshot(
           timeRange: { from, to },
           executionStatus: 'not_executed',
           queryErrors: [],
+          partialQueryWarnings: [],
           frames: [],
           dataSummary: {
             frameCount: 0,
@@ -88,6 +89,7 @@ export async function collectDashboardSnapshot(
         timeRange: { from, to },
         executionStatus: outcome.status,
         queryErrors: outcome.errors,
+        partialQueryWarnings: outcome.partialWarnings,
         frames: outcome.frames,
         dataSummary: outcome.summary,
       };
@@ -157,24 +159,35 @@ export function extractDashboardVariables(list: Array<Record<string, unknown>>):
   });
 }
 
-function normalizeDatasourceRef(ds: unknown): { uid?: string; type?: string; name?: string } | undefined {
-  if (!ds) {
-    return undefined;
-  }
+function normalizeDatasourceRef(
+  ds: unknown,
+  scopedVars?: Record<string, { text: string; value: string }>
+): { uid?: string; type?: string; name?: string } | undefined {
   let uid: string | undefined;
   let type: string | undefined;
   let name: string | undefined;
 
   if (typeof ds === 'string') {
     uid = ds;
-  } else if (typeof ds === 'object') {
+  } else if (ds && typeof ds === 'object') {
     const obj = ds as Record<string, unknown>;
     uid = obj.uid ? String(obj.uid) : undefined;
     type = obj.type ? String(obj.type) : undefined;
     name = obj.name ? String(obj.name) : undefined;
   }
 
-  if (uid && !uid.startsWith('$')) {
+  if (uid && uid.startsWith('$') && scopedVars) {
+    const varName = uid.replace(/^\$\{?|\}?$/g, '');
+    if (scopedVars[varName]?.value) {
+      uid = scopedVars[varName].value;
+    }
+  }
+
+  if (uid === '-- Mixed --' || type === 'datasource') {
+    return { uid: '-- Mixed --', type: 'datasource', name: 'Mixed' };
+  }
+
+  if (uid && !uid.startsWith('$') && uid !== '__expr__') {
     try {
       const settings = getDataSourceSrv().getInstanceSettings(uid);
       if (settings) {
@@ -185,36 +198,52 @@ function normalizeDatasourceRef(ds: unknown): { uid?: string; type?: string; nam
     } catch {
       // Preserve raw ref if datasource is missing or inaccessible
     }
+  } else if (!uid) {
+    try {
+      const def = getDataSourceSrv().getInstanceSettings(undefined);
+      if (def) {
+        uid = def.uid;
+        type = type || def.type;
+        name = name || def.name;
+      }
+    } catch {
+      // Ignore in test environment
+    }
   }
 
-  return { uid, type, name };
+  return uid || type || name ? { uid, type, name } : undefined;
 }
 
 function extractPanelTargets(
   rawTargets: unknown,
   defaultUid?: string,
-  defaultType?: string
+  defaultType?: string,
+  scopedVars?: Record<string, { text: string; value: string }>
 ): PanelQueryDefinition[] {
   if (!Array.isArray(rawTargets)) {
     return [];
   }
   return rawTargets.map((t, idx) => {
     const obj = (t ?? {}) as Record<string, unknown>;
-    const ref = normalizeDatasourceRef(obj.datasource);
+    const ref = normalizeDatasourceRef(obj.datasource, scopedVars);
     const expr =
       (typeof obj.expr === 'string' && obj.expr) ||
       (typeof obj.query === 'string' && obj.query) ||
       (typeof obj.rawSql === 'string' && obj.rawSql) ||
+      (typeof obj.sql === 'string' && obj.sql) ||
       (typeof obj.queryText === 'string' && obj.queryText) ||
+      (typeof obj.expression === 'string' && obj.expression) ||
       (typeof obj.scenarioId === 'string' && `scenario:${obj.scenarioId}`) ||
       (typeof obj.metricName === 'string' && obj.metricName) ||
       '';
     return {
       refId: obj.refId ? String(obj.refId) : String.fromCharCode(65 + idx),
-      datasourceUid: ref?.uid ?? defaultUid,
-      datasourceType: ref?.type ?? defaultType,
+      datasourceUid: ref?.uid ?? (defaultUid === '-- Mixed --' ? undefined : defaultUid),
+      datasourceType: ref?.type ?? (defaultType === 'datasource' ? undefined : defaultType),
       rawExpr: expr,
       format: obj.format ? String(obj.format) : undefined,
+      hidden: Boolean(obj.hide),
+      rawTarget: obj,
     };
   });
 }

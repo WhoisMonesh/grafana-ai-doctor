@@ -26,6 +26,21 @@ export interface PanelQueryDefinition {
   datasourceType?: string;
   rawExpr: string;
   format?: string;
+  hidden?: boolean;
+  rawTarget?: Record<string, unknown>;
+}
+
+export interface PanelNumericSeriesStat {
+  fieldName: string;
+  displayLabel?: string;
+  labels?: Record<string, string>;
+  min: number | null;
+  max: number | null;
+  mean: number | null;
+  latest: number | null;
+  p95?: number | null;
+  stdDev: number | null;
+  count: number;
 }
 
 export interface PanelDataSummary {
@@ -34,15 +49,7 @@ export interface PanelDataSummary {
   nullValueCount: number;
   nanValueCount: number;
   fieldNames: string[];
-  numericStats: Array<{
-    fieldName: string;
-    min: number | null;
-    max: number | null;
-    mean: number | null;
-    latest: number | null;
-    stdDev: number | null;
-    count: number;
-  }>;
+  numericStats: PanelNumericSeriesStat[];
   sampleRows: Array<Record<string, string | number | null>>;
 }
 
@@ -66,6 +73,7 @@ export interface PanelSnapshot {
   };
   executionStatus: 'ok' | 'error' | 'empty' | 'not_executed';
   queryErrors: string[];
+  partialQueryWarnings?: string[];
   frames: DataFrame[];
   dataSummary: PanelDataSummary;
 }

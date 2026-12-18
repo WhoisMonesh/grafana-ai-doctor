@@ -28,4 +28,26 @@ describe('features/anomaly-detection/anomalyEngine', () => {
     expect(anomalies.some((a) => a.type === 'missing_telemetry')).toBe(true);
     expect(anomalies.some((a) => a.type === 'repeated_failure')).toBe(true);
   });
+
+  it('detects flatline 100% disk saturation with series labels even when variance is zero', () => {
+    const flatDisk = toDataFrame({
+      name: 'disk_used_pct',
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1, 2, 3, 4, 5, 6].map((n) => n * 60000) },
+        {
+          name: 'Value',
+          type: FieldType.number,
+          labels: { app: 'credit-cards', device: 'Z:' },
+          values: [100, 100, 100, 100, 100, 100],
+        },
+      ],
+    });
+
+    const anomalies = detectAnomaliesInFrames([flatDisk], getAnomalyConfig('medium', 60), 'Disk Utilization', 'percent');
+    const sat = anomalies.find((a) => a.type === 'resource_saturation');
+    expect(sat).toBeDefined();
+    expect(sat?.severity).toBe('critical');
+    expect(sat?.seriesName).toContain('device="Z:"');
+    expect(sat?.seriesName).toContain('app="credit-cards"');
+  });
 });

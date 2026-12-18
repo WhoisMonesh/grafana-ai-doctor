@@ -11,7 +11,14 @@ export function lintObservabilityQuery(datasourceType: string | undefined, rawEx
   const ds = (datasourceType || '').toLowerCase();
   const issues: StaticQueryIssue[] = [];
 
-  if (ds === 'testdata' || ds === 'grafana-testdata-datasource' || ds === 'grafana' || expr.startsWith('scenario:')) {
+  if (
+    ds === 'testdata' ||
+    ds === 'grafana-testdata-datasource' ||
+    ds === 'grafana' ||
+    ds === '__expr__' ||
+    ds === 'datasource' ||
+    expr.startsWith('scenario:')
+  ) {
     return issues;
   }
 

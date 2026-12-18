@@ -27,18 +27,11 @@ import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { HealthScoreCard } from '../components/HealthScoreCard';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 interface DashboardAnalyzerPageProps {
   settings?: Partial<AppPluginSettings>;
 }
-
-const TIME_PRESETS: Array<ComboboxOption<string>> = [
-  { label: 'Last 15 minutes', value: 'now-15m' },
-  { label: 'Last 1 hour', value: 'now-1h' },
-  { label: 'Last 6 hours', value: 'now-6h' },
-  { label: 'Last 24 hours', value: 'now-24h' },
-  { label: 'Last 7 days', value: 'now-7d' },
-];
 
 export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
@@ -50,6 +43,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
   const [selectedUid, setSelectedUid] = useState<string>('');
   const [fromRange, setFromRange] = useState<string>('now-1h');
+  const [toRange, setToRange] = useState<string>('now');
   const [collecting, setCollecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [diagnosticResult, setDiagnosticResult] = useState<DashboardDiagnosticResult | null>(null);
@@ -71,6 +65,10 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
         if (paramFrom) {
           setFromRange(paramFrom);
         }
+        const paramTo = queryParams.get('to');
+        if (paramTo) {
+          setToRange(paramTo);
+        }
       })
       .catch((err: unknown) => {
         setError(err instanceof Error ? err.message : 'Failed to list Grafana dashboards.');
@@ -88,8 +86,8 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
     try {
       const snapshot = await collectDashboardSnapshot(selectedUid, {
         executeQueries: true,
-        fromOverride: fromRange,
-        toOverride: 'now',
+        fromOverride: fromRange || 'now-1h',
+        toOverride: toRange || 'now',
       });
       const result = analyzeDashboardSnapshot(snapshot);
       setDiagnosticResult(result);
@@ -113,10 +111,14 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
               title: p.title,
               type: p.type,
               datasource: p.datasourceRef,
-              targets: p.targets.map((t) => ({ refId: t.refId, expr: t.rawExpr })),
+              targets: p.targets.map((t) => ({ refId: t.refId, expr: t.rawExpr, hidden: t.hidden })),
               executionStatus: p.executionStatus,
               queryErrors: p.queryErrors,
-              dataSummary: p.dataSummary,
+              partialQueryWarnings: p.partialQueryWarnings,
+              dataSummary: {
+                ...p.dataSummary,
+                numericStats: p.dataSummary.numericStats.slice(0, 12),
+              },
               unit: p.unit,
               thresholdsSummary: p.thresholdsSummary,
             })),
@@ -129,7 +131,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
           },
           modelTier: settings?.preferredModel ?? 'base',
           timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 6000,
+          maxContextTokens: settings?.maxContextTokens ?? 10000,
           redactionPolicy,
           mcpSummary: status.mcp?.connected ? `Grafana MCP active (${status.mcp.toolCount} tools)` : undefined,
         },
@@ -141,7 +143,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
     } finally {
       setCollecting(false);
     }
-  }, [fromRange, redactionPolicy, selectedUid, settings, startStream, status.llm, status.mcp]);
+  }, [fromRange, redactionPolicy, selectedUid, settings, startStream, status.llm, status.mcp, toRange]);
 
   const handleSaveReport = async () => {
     if (!diagnosticResult || !streamState.structured) {
@@ -187,7 +189,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
         <div>
           <h2 style={{ margin: 0 }}>Dashboard Analyzer</h2>
           <span className={s.muted}>
-            Inspect dashboard configuration, variables, queries, returned frames, and compute an explainable 0–100 health score
+            Inspect dashboard configuration, variables, queries, labeled series frames, and compute an explainable 0–100 health score
           </span>
         </div>
 
@@ -202,21 +204,21 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
           <InlineFieldRow>
             <InlineField label="Dashboard" grow>
               <Combobox
-                width={42}
+                width={38}
                 options={dashboardOptions}
                 value={selectedUid || null}
                 onChange={(opt) => setSelectedUid(opt?.value || '')}
                 placeholder="Select a Grafana dashboard..."
               />
             </InlineField>
-            <InlineField label="Time Range">
-              <Combobox
-                width={22}
-                options={TIME_PRESETS}
-                value={fromRange}
-                onChange={(opt) => setFromRange(opt?.value || 'now-1h')}
-              />
-            </InlineField>
+            <TimeRangeSelector
+              from={fromRange}
+              to={toRange}
+              onChange={(f, t) => {
+                setFromRange(f);
+                setToRange(t);
+              }}
+            />
             <Button
               icon="play"
               onClick={() => void runAnalysis()}
@@ -225,6 +227,24 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
             >
               {collecting ? 'Collecting Telemetry...' : 'AI Analyze Dashboard'}
             </Button>
+            {selectedUid && (
+              <>
+                <LinkButton
+                  variant="secondary"
+                  icon="search"
+                  href={`${PLUGIN_BASE_URL}/${ROUTES.RCA}?dashboardUid=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                >
+                  Deep-Dive RCA
+                </LinkButton>
+                <LinkButton
+                  variant="secondary"
+                  icon="exclamation-triangle"
+                  href={`${PLUGIN_BASE_URL}/${ROUTES.Anomalies}?dashboardUid=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                >
+                  Scan Anomalies
+                </LinkButton>
+              </>
+            )}
             {streamState.status === 'streaming' && (
               <Button variant="destructive" icon="times" onClick={cancel}>
                 Cancel Stream
@@ -283,6 +303,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
                 {diagnosticResult.snapshot.panels.map((p) => {
                   const pFindings = diagnosticResult.findings.filter((f) => f.panelId === p.id);
                   const worstSeverity = pFindings[0]?.severity || (p.executionStatus === 'error' ? 'critical' : 'info');
+                  const topStat = p.dataSummary.numericStats[0];
                   return (
                     <div
                       key={p.id}
@@ -305,6 +326,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
                         </span>
                         <div className={s.muted}>
                           {p.queryErrors[0] || pFindings[0]?.title || 'No deterministic errors detected'}
+                          {topStat ? ` • Top series: ${topStat.fieldName} (latest=${topStat.latest}, max=${topStat.max})` : ''}
                         </div>
                       </div>
                       <Stack direction="row" gap={1} alignItems="center">
@@ -312,7 +334,7 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
                         <LinkButton
                           size="sm"
                           variant="secondary"
-                          href={`${PLUGIN_BASE_URL}/${ROUTES.Panels}?dashboardUid=${encodeURIComponent(diagnosticResult.snapshot.uid)}&panelId=${p.id}&from=${encodeURIComponent(fromRange)}`}
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.Panels}?dashboardUid=${encodeURIComponent(diagnosticResult.snapshot.uid)}&panelId=${p.id}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
                         >
                           Troubleshoot Panel
                         </LinkButton>

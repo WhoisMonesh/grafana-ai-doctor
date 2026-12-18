@@ -15,6 +15,7 @@ export interface RunRcaParams {
   dashboardUid: string;
   panelId?: number;
   serviceName?: string;
+  entityFilter?: string;
   from: string;
   to: string;
   logsResult?: LogsAnalysisResult;
@@ -28,6 +29,7 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
   const startedAt = new Date().toISOString();
   const investigationId = `rca-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const steps: RcaStepRecord[] = [];
+  const entityFilterLower = (params.entityFilter || params.serviceName || '').trim().toLowerCase();
 
   // Step 1 & 2: Identify affected resource & collect affected window telemetry
   const affectedSnapshot = await collectDashboardSnapshot(params.dashboardUid, {
@@ -40,26 +42,36 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     ? affectedSnapshot.panels.find((p) => p.id === params.panelId)
     : undefined;
 
+  let scopedPanels = targetPanel ? [targetPanel] : affectedSnapshot.panels;
+  if (entityFilterLower && !targetPanel) {
+    const matchingPanels = scopedPanels.filter(
+      (p) =>
+        p.title.toLowerCase().includes(entityFilterLower) ||
+        p.targets.some((t) => t.rawExpr.toLowerCase().includes(entityFilterLower)) ||
+        p.dataSummary.numericStats.some((ns) => ns.fieldName.toLowerCase().includes(entityFilterLower))
+    );
+    if (matchingPanels.length > 0) {
+      scopedPanels = matchingPanels;
+    }
+  }
+
   steps.push({
     stepNumber: 1,
     title: 'Identify Affected Service, Dashboard, or Panel',
     status: 'completed',
     summary: targetPanel
       ? `Targeted panel "${targetPanel.title}" (#${targetPanel.id}) in dashboard "${affectedSnapshot.title}" (${affectedSnapshot.uid}).`
-      : `Targeted dashboard "${affectedSnapshot.title}" (${affectedSnapshot.uid}) across ${affectedSnapshot.panels.length} panels.`,
+      : `Targeted dashboard "${affectedSnapshot.title}" (${affectedSnapshot.uid}) across ${scopedPanels.length} matching panel(s)${entityFilterLower ? ` matching "${params.entityFilter || params.serviceName}"` : ''}.`,
     evidenceRefs: [affectedSnapshot.uid],
   });
 
-  const scopedSnapshot: DashboardSnapshot = targetPanel
-    ? { ...affectedSnapshot, panels: [targetPanel] }
-    : affectedSnapshot;
-
+  const scopedSnapshot: DashboardSnapshot = { ...affectedSnapshot, panels: scopedPanels };
   const affectedDiag = analyzeDashboardSnapshot(scopedSnapshot);
   steps.push({
     stepNumber: 2,
     title: 'Collect Telemetry & Query Execution Results',
     status: 'completed',
-    summary: `Collected ${scopedSnapshot.panels.length} panel execution(s); observed ${affectedDiag.findings.length} finding(s) and health score ${affectedDiag.healthScore.score}/100.`,
+    summary: `Collected ${scopedSnapshot.panels.length} panel execution(s), ${scopedSnapshot.panels.reduce((a, p) => a + p.dataSummary.numericStats.length, 0)} labeled series; observed ${affectedDiag.findings.length} finding(s) and health score ${affectedDiag.healthScore.score}/100.`,
     evidenceRefs: affectedDiag.findings.map((f) => f.id),
   });
 
@@ -77,57 +89,92 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     evidenceRefs: [],
   });
 
-  // Step 4: Compare affected period against baseline period
+  // Step 4: Compare affected period against baseline period across ALL labeled series (not only [0])
   const baselineSnapshot = await collectDashboardSnapshot(params.dashboardUid, {
     executeQueries: true,
     fromOverride: String(baselineFromMs),
     toOverride: String(baselineToMs),
   });
-  const baselineComparisons: RcaInvestigationResult['baselineComparisons'] = [];
+
+  const rawComparisons: RcaInvestigationResult['baselineComparisons'] = [];
   for (const p of scopedSnapshot.panels) {
     const basePanel = baselineSnapshot.panels.find((bp) => bp.id === p.id);
-    const curStat = p.dataSummary.numericStats[0];
-    const baseStat = basePanel?.dataSummary.numericStats[0];
-    if (curStat && baseStat && curStat.mean !== null && baseStat.mean !== null) {
-      const changePct =
-        baseStat.mean !== 0 ? Number((((curStat.mean - baseStat.mean) / Math.abs(baseStat.mean)) * 100).toFixed(2)) : null;
-      baselineComparisons.push({
-        metricOrPanel: `${p.title} (${curStat.fieldName})`,
-        baselineMean: baseStat.mean,
-        affectedMean: curStat.mean,
-        changePercent: changePct,
-        note:
-          changePct !== null && Math.abs(changePct) >= 25
-            ? `Significant shift (${changePct > 0 ? '+' : ''}${changePct}%) vs baseline`
-            : 'Within nominal baseline range',
-      });
+    for (const curStat of p.dataSummary.numericStats) {
+      if (entityFilterLower && p.dataSummary.numericStats.length > 1) {
+        const matchSeries =
+          curStat.fieldName.toLowerCase().includes(entityFilterLower) ||
+          p.title.toLowerCase().includes(entityFilterLower);
+        if (!matchSeries && (curStat.latest ?? 0) < 85) {
+          continue;
+        }
+      }
+
+      const baseStat =
+        basePanel?.dataSummary.numericStats.find((bs) => bs.fieldName === curStat.fieldName) ??
+        (p.dataSummary.numericStats.length === 1 ? basePanel?.dataSummary.numericStats[0] : undefined);
+
+      if (curStat.mean !== null) {
+        const baseMean = baseStat?.mean ?? null;
+        const changePct =
+          baseMean !== null && baseMean !== 0
+            ? Number((((curStat.mean - baseMean) / Math.abs(baseMean)) * 100).toFixed(2))
+            : null;
+        const satNote =
+          curStat.latest !== null && curStat.latest >= 95
+            ? `CRITICAL saturation (${curStat.latest})`
+            : curStat.latest !== null && curStat.latest >= 85
+              ? `High utilization (${curStat.latest})`
+              : changePct !== null && Math.abs(changePct) >= 25
+                ? `Significant shift (${changePct > 0 ? '+' : ''}${changePct}%) vs baseline`
+                : 'Within nominal baseline range';
+
+        rawComparisons.push({
+          metricOrPanel: `${p.title} :: ${curStat.fieldName}`,
+          baselineMean: baseMean,
+          affectedMean: curStat.mean,
+          changePercent: changePct,
+          note: satNote,
+        });
+      }
     }
   }
+
+  // Prioritize critical/saturated and largest relative shifts so important entities like Z: drive stay at top
+  const baselineComparisons = rawComparisons
+    .sort((a, b) => {
+      const aHot = a.note.startsWith('CRITICAL') ? 2 : a.note.startsWith('High') ? 1 : 0;
+      const bHot = b.note.startsWith('CRITICAL') ? 2 : b.note.startsWith('High') ? 1 : 0;
+      if (aHot !== bHot) {
+        return bHot - aHot;
+      }
+      return Math.abs(b.changePercent ?? 0) - Math.abs(a.changePercent ?? 0);
+    })
+    .slice(0, 25);
 
   steps.push({
     stepNumber: 4,
     title: 'Compare Affected Period Against Baseline',
     status: 'completed',
-    summary: `Compared ${baselineComparisons.length} numeric series against preceding baseline window (${new Date(baselineFromMs).toISOString()}..${new Date(baselineToMs).toISOString()}).`,
+    summary: `Compared ${baselineComparisons.length} labeled numeric series against preceding baseline window (${new Date(baselineFromMs).toISOString()}..${new Date(baselineToMs).toISOString()}).`,
     evidenceRefs: baselineComparisons.map((b) => b.metricOrPanel),
   });
 
-  // Step 5: Investigate related metrics, logs, and traces + anomalies
+  // Step 5: Investigate related metrics, logs, and traces + statistical & saturation anomalies
   const anomalyList = scopedSnapshot.panels.flatMap((p) =>
-    detectAnomaliesInFrames(p.frames, getAnomalyConfig('medium'), p.title)
+    detectAnomaliesInFrames(p.frames, getAnomalyConfig('medium', Math.round(durationMs / 60_000)), p.title, p.unit)
   );
   const crossSignalNotes: string[] = [];
   if (anomalyList.length > 0) {
-    crossSignalNotes.push(`${anomalyList.length} statistical anomalies detected across numeric time series.`);
+    crossSignalNotes.push(`${anomalyList.length} statistical/saturation anomalies detected across series.`);
   }
   if (params.logsResult) {
     crossSignalNotes.push(
-      `Loki logs: ${params.logsResult.errorLineCount} error lines grouped into ${params.logsResult.clusters.length} pattern(s).`
+      `Loki logs (${params.logsResult.totalLinesAnalyzed} lines): ${params.logsResult.errorLineCount} error/warn lines grouped into ${params.logsResult.clusters.length} pattern(s).`
     );
   }
   if (params.tracesResult) {
     crossSignalNotes.push(
-      `Tempo traces: ${params.tracesResult.failedTracesCount} failed trace(s), ${params.tracesResult.spanIssues.length} slow/error span(s).`
+      `Tempo traces (${params.tracesResult.tracesAnalyzed} traces): ${params.tracesResult.failedTracesCount} failed trace(s), ${params.tracesResult.spanIssues.length} slow/error span(s).`
     );
   }
 
@@ -138,28 +185,28 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     summary:
       crossSignalNotes.length > 0
         ? crossSignalNotes.join(' ')
-        : 'No supplementary Loki/Tempo data sources supplied; analysis grounded in panel metrics and query results.',
+        : 'No supplementary Loki/Tempo data sources matched or configured; analysis grounded in panel metrics, labels, and statistical checks.',
     evidenceRefs: anomalyList.map((a) => a.id),
   });
 
   // Step 6-10: Synthesize evidence-supported root causes, rank hypotheses, remediations, verification, and report
   const structuredDiagnosis = buildDeterministicDiagnosticOutput(
     affectedDiag,
-    'Structured 10-step RCA evidence synthesis complete.'
+    'Structured 10-step RCA evidence synthesis complete.',
+    {
+      anomalies: anomalyList,
+      logsResult: params.logsResult,
+      tracesResult: params.tracesResult,
+      entityFilter: params.entityFilter || params.serviceName,
+    }
   );
 
-  for (const comp of baselineComparisons) {
-    if (comp.changePercent !== null && Math.abs(comp.changePercent) >= 25) {
+  for (const comp of baselineComparisons.slice(0, 8)) {
+    if (comp.note.startsWith('CRITICAL') || comp.note.startsWith('High') || (comp.changePercent !== null && Math.abs(comp.changePercent) >= 25)) {
       structuredDiagnosis.confirmedObservations.push(
-        `Baseline comparison for ${comp.metricOrPanel}: baseline mean=${comp.baselineMean}, affected mean=${comp.affectedMean} (${comp.changePercent > 0 ? '+' : ''}${comp.changePercent}%).`
+        `Baseline vs affected for ${comp.metricOrPanel}: baseline mean=${comp.baselineMean ?? 'N/A'}, affected mean=${comp.affectedMean}${comp.changePercent !== null ? ` (${comp.changePercent > 0 ? '+' : ''}${comp.changePercent}%)` : ''} [${comp.note}].`
       );
     }
-  }
-  if (!params.logsResult) {
-    structuredDiagnosis.unknownInformation.push('Loki logs were not attached to this RCA run.');
-  }
-  if (!params.tracesResult) {
-    structuredDiagnosis.unknownInformation.push('Tempo distributed traces were not attached to this RCA run.');
   }
 
   steps.push(
@@ -167,14 +214,14 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
       stepNumber: 6,
       title: 'Identify Evidence-Supported Root-Cause Candidates',
       status: 'completed',
-      summary: `Identified ${structuredDiagnosis.rootCauseHypotheses.length} evidence-backed candidate(s).`,
+      summary: `Identified ${structuredDiagnosis.rootCauseHypotheses.length} evidence-backed candidate(s) and ${structuredDiagnosis.detectedIssues.length} issue(s).`,
       evidenceRefs: [],
     },
     {
       stepNumber: 7,
       title: 'Rank Hypotheses by Evidence Strength',
       status: 'completed',
-      summary: structuredDiagnosis.rootCauseHypotheses[0]?.statement || 'No failing hypotheses required ranking.',
+      summary: structuredDiagnosis.rootCauseHypotheses[0]?.statement || 'No critical root-cause failures required ranking.',
       evidenceRefs: [],
     },
     {
@@ -210,7 +257,7 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
       dashboardTitle: affectedSnapshot.title,
       panelId: targetPanel?.id,
       panelTitle: targetPanel?.title,
-      serviceName: params.serviceName,
+      serviceName: params.entityFilter || params.serviceName,
     },
     issueWindow: {
       from: new Date(fromMs).toISOString(),

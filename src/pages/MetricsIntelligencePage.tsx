@@ -7,22 +7,35 @@ import {
   Combobox,
   InlineField,
   InlineFieldRow,
+  Input,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
-import { runMetricsIntelligence } from '../features/metrics-analysis/metricsIntelligence';
+import { runAdhocMetricQuery, runMetricsIntelligence } from '../features/metrics-analysis/metricsIntelligence';
 import { listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { DatasourceHealthItem, MetricsAnalysisResult } from '../types';
+import { AppPluginSettings, DatasourceHealthItem, MetricsAnalysisResult, PanelNumericSeriesStat } from '../types';
+import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 const METRIC_DS_TYPES = ['prometheus', 'mimir', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
 
-export const MetricsIntelligencePage: React.FC = () => {
+interface MetricsIntelligencePageProps {
+  settings?: Partial<AppPluginSettings>;
+}
+
+export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = () => {
   const s = useStyles2(getDoctorSharedStyles);
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
+  const [fromRange, setFromRange] = useState('now-1h');
+  const [toRange, setToRange] = useState('now');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [metricSearch, setMetricSearch] = useState('');
+  const [customQuery, setCustomQuery] = useState('');
+  const [customSeries, setCustomSeries] = useState<PanelNumericSeriesStat[] | null>(null);
   const [running, setRunning] = useState(false);
+  const [runningAdhoc, setRunningAdhoc] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<MetricsAnalysisResult | null>(null);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
@@ -45,7 +58,7 @@ export const MetricsIntelligencePage: React.FC = () => {
     setRunning(true);
     setError(null);
     try {
-      const res = await runMetricsIntelligence(ds.uid, ds.name, ds.type);
+      const res = await runMetricsIntelligence(ds.uid, ds.name, ds.type, fromRange, toRange);
       setResult(res);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Metrics intelligence scan failed.');
@@ -54,13 +67,43 @@ export const MetricsIntelligencePage: React.FC = () => {
     }
   };
 
+  const evaluateAdhoc = async () => {
+    const ds = datasources.find((d) => d.uid === selectedUid);
+    if (!ds || !customQuery.trim()) {
+      return;
+    }
+    setRunningAdhoc(true);
+    setError(null);
+    try {
+      const out = await runAdhocMetricQuery(ds.uid, ds.type, customQuery, fromRange, toRange);
+      if (out.status === 'error') {
+        setError(out.errors.join('; ') || 'Custom metric query failed.');
+      }
+      setCustomSeries(out.series);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Ad-hoc query failed.');
+    } finally {
+      setRunningAdhoc(false);
+    }
+  };
+
+  const filteredMetrics = (result?.discoveredMetrics ?? []).filter((m) => {
+    if (categoryFilter !== 'all' && m.category !== categoryFilter) {
+      return false;
+    }
+    if (metricSearch.trim()) {
+      return m.name.toLowerCase().includes(metricSearch.trim().toLowerCase());
+    }
+    return true;
+  });
+
   return (
     <PluginPage>
       <div className={s.pageContainer} data-testid="metrics-intelligence-page">
         <div>
           <h2 style={{ margin: 0 }}>Metrics Intelligence</h2>
           <span className={s.muted}>
-            Discover available metrics across Prometheus, Mimir, InfluxDB, Graphite, CloudWatch, Azure Monitor, and Google Cloud Monitoring
+            Discover metrics, inspect filesystem/CPU/memory/HTTP health checks, filter by signal category, and evaluate ad-hoc queries
           </span>
         </div>
 
@@ -68,15 +111,42 @@ export const MetricsIntelligencePage: React.FC = () => {
           <InlineFieldRow>
             <InlineField label="Metric Data Source">
               <Combobox
-                width={38}
+                width={32}
                 options={datasources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
                 value={selectedUid || null}
                 onChange={(opt) => setSelectedUid(opt?.value || '')}
                 placeholder="No compatible metric data sources found"
               />
             </InlineField>
+            <TimeRangeSelector
+              from={fromRange}
+              to={toRange}
+              onChange={(f, t) => {
+                setFromRange(f);
+                setToRange(t);
+              }}
+            />
             <Button icon="chart-line" onClick={() => void analyzeMetrics()} disabled={!selectedUid || running}>
               {running ? 'Discovering & Checking...' : 'Discover & Analyze Metrics'}
+            </Button>
+          </InlineFieldRow>
+
+          <InlineFieldRow>
+            <InlineField label="Ad-hoc PromQL / Metric Query" grow>
+              <Input
+                width={50}
+                value={customQuery}
+                onChange={(e) => setCustomQuery(e.currentTarget.value)}
+                placeholder="e.g. 100 - (windows_logical_disk_free_bytes / windows_logical_disk_size_bytes * 100)"
+              />
+            </InlineField>
+            <Button
+              variant="secondary"
+              icon="play"
+              onClick={() => void evaluateAdhoc()}
+              disabled={!selectedUid || !customQuery.trim() || runningAdhoc}
+            >
+              {runningAdhoc ? 'Evaluating...' : 'Run Query'}
             </Button>
           </InlineFieldRow>
         </div>
@@ -87,15 +157,55 @@ export const MetricsIntelligencePage: React.FC = () => {
           </Alert>
         )}
 
+        {customSeries && (
+          <div className={s.card}>
+            <h4 style={{ marginTop: 0 }}>Ad-Hoc Query Series Results ({customSeries.length})</h4>
+            {customSeries.length === 0 ? (
+              <p className={s.muted}>Query returned zero numeric series in {fromRange}..{toRange}.</p>
+            ) : (
+              <Stack direction="column" gap={0.5}>
+                {customSeries.slice(0, 25).map((ns, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      borderBottom: '1px solid rgba(128,128,128,0.15)',
+                      paddingBottom: 4,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <code>{ns.fieldName}</code>
+                    <span className={s.muted}>
+                      latest={ns.latest ?? 'N/A'} • max={ns.max ?? 'N/A'} • mean={ns.mean ?? 'N/A'} • min={ns.min ?? 'N/A'}
+                    </span>
+                  </div>
+                ))}
+              </Stack>
+            )}
+          </div>
+        )}
+
         {running && (
           <Stack direction="row" gap={1} alignItems="center">
             <Spinner />
-            <span>Discovering metric names and running safe diagnostic queries...</span>
+            <span>Discovering metric names and running safe diagnostic checks...</span>
           </Stack>
         )}
 
         {result && (
           <>
+            {result.findings.length > 0 && (
+              <Alert title="Metrics Health Findings" severity="warning">
+                <ul className={s.listReset}>
+                  {result.findings.map((f, idx) => (
+                    <li key={idx}>{f}</li>
+                  ))}
+                </ul>
+              </Alert>
+            )}
+
             <div className={s.grid2}>
               <div className={s.card}>
                 <h4 style={{ marginTop: 0 }}>Executed Diagnostic Checks</h4>
@@ -117,14 +227,48 @@ export const MetricsIntelligencePage: React.FC = () => {
               </div>
 
               <div className={s.card}>
-                <h4 style={{ marginTop: 0 }}>Discovered Metrics ({result.discoveredMetricCount})</h4>
-                {result.discoveredMetrics.length === 0 ? (
-                  <p className={s.muted}>Metric discovery returned no metric list for this data source type.</p>
+                <div className={s.cardHeader}>
+                  <h4 style={{ margin: 0 }}>Discovered Metrics ({filteredMetrics.length} / {result.discoveredMetricCount})</h4>
+                </div>
+                <InlineFieldRow>
+                  <InlineField label="Category">
+                    <Combobox
+                      width={16}
+                      options={[
+                        { label: 'All', value: 'all' },
+                        { label: 'Disk / FS', value: 'disk' },
+                        { label: 'CPU', value: 'cpu' },
+                        { label: 'Memory', value: 'memory' },
+                        { label: 'Network', value: 'network' },
+                        { label: 'Errors', value: 'errors' },
+                        { label: 'Latency', value: 'latency' },
+                        { label: 'HTTP Rate', value: 'http_rate' },
+                        { label: 'Database', value: 'database' },
+                        { label: 'Kubernetes', value: 'kubernetes' },
+                        { label: 'Availability', value: 'availability' },
+                      ]}
+                      value={categoryFilter}
+                      onChange={(opt) => setCategoryFilter(opt?.value || 'all')}
+                    />
+                  </InlineField>
+                  <InlineField label="Search">
+                    <Input
+                      width={20}
+                      value={metricSearch}
+                      onChange={(e) => setMetricSearch(e.currentTarget.value)}
+                      placeholder="Filter metric names..."
+                    />
+                  </InlineField>
+                </InlineFieldRow>
+                {filteredMetrics.length === 0 ? (
+                  <p className={s.muted}>No discovered metrics matched the selected filters.</p>
                 ) : (
                   <Stack direction="column" gap={1}>
-                    {result.discoveredMetrics.slice(0, 20).map((m) => (
+                    {filteredMetrics.slice(0, 30).map((m) => (
                       <div key={m.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                        <code>{m.name}</code>
+                        <code style={{ cursor: 'pointer' }} onClick={() => setCustomQuery(m.name)}>
+                          {m.name}
+                        </code>
                         <Badge text={m.category} color="blue" />
                       </div>
                     ))}
@@ -142,18 +286,23 @@ export const MetricsIntelligencePage: React.FC = () => {
                       <span>
                         <strong>{q.title}</strong> — <span className={s.muted}>{q.purpose}</span>
                       </span>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon="copy"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(q.query);
-                          setCopiedQuery(q.title);
-                          setTimeout(() => setCopiedQuery(null), 1500);
-                        }}
-                      >
-                        {copiedQuery === q.title ? 'Copied' : 'Copy'}
-                      </Button>
+                      <Stack direction="row" gap={0.5}>
+                        <Button size="sm" variant="secondary" icon="play" onClick={() => setCustomQuery(q.query)}>
+                          Load in Runner
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="copy"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(q.query);
+                            setCopiedQuery(q.title);
+                            setTimeout(() => setCopiedQuery(null), 1500);
+                          }}
+                        >
+                          {copiedQuery === q.title ? 'Copied' : 'Copy'}
+                        </Button>
+                      </Stack>
                     </Stack>
                     <pre className={s.codeBox}>{q.query}</pre>
                   </div>
