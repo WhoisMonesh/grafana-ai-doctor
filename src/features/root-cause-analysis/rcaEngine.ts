@@ -1,5 +1,6 @@
 import {
   DashboardSnapshot,
+  GrafanaAlertSnapshot,
   LogsAnalysisResult,
   RcaInvestigationResult,
   RcaStepRecord,
@@ -20,6 +21,7 @@ export interface RunRcaParams {
   to: string;
   logsResult?: LogsAnalysisResult;
   tracesResult?: TraceAnalysisResult;
+  firingAlerts?: GrafanaAlertSnapshot[];
 }
 
 /**
@@ -177,6 +179,10 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
       `Tempo traces (${params.tracesResult.tracesAnalyzed} traces): ${params.tracesResult.failedTracesCount} failed trace(s), ${params.tracesResult.spanIssues.length} slow/error span(s).`
     );
   }
+  const activeAlerts = params.firingAlerts ?? [];
+  if (activeAlerts.length > 0) {
+    crossSignalNotes.push(`Grafana Unified Alerting: ${activeAlerts.length} currently firing alert(s).`);
+  }
 
   steps.push({
     stepNumber: 5,
@@ -207,6 +213,16 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
         `Baseline vs affected for ${comp.metricOrPanel}: baseline mean=${comp.baselineMean ?? 'N/A'}, affected mean=${comp.affectedMean}${comp.changePercent !== null ? ` (${comp.changePercent > 0 ? '+' : ''}${comp.changePercent}%)` : ''} [${comp.note}].`
       );
     }
+  }
+  for (const alert of activeAlerts.slice(0, 6)) {
+    const labelStr = Object.entries(alert.labels)
+      .filter(([k]) => k !== 'alertname')
+      .slice(0, 4)
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(', ');
+    structuredDiagnosis.confirmedObservations.push(
+      `Firing Alert "${alert.name}" (${alert.severity}) [${labelStr || 'active'}]: ${alert.summary || 'Active since ' + alert.startsAt}`
+    );
   }
 
   steps.push(

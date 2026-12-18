@@ -5,6 +5,7 @@ import {
   BackendHealthCapabilities,
   DashboardSummaryItem,
   DatasourceHealthItem,
+  GrafanaAlertSnapshot,
   InvestigationReport,
 } from '../../types';
 
@@ -151,6 +152,41 @@ export async function fetchBackendCapabilities(): Promise<BackendHealthCapabilit
     return await getBackendSrv().get<BackendHealthCapabilities>(`/api/plugins/${PLUGIN_ID}/resources/capabilities`);
   } catch {
     return null;
+  }
+}
+
+export async function fetchFiringGrafanaAlerts(): Promise<GrafanaAlertSnapshot[]> {
+  try {
+    const raw = await getBackendSrv().get<
+      Array<{
+        fingerprint?: string;
+        labels?: Record<string, string>;
+        annotations?: Record<string, string>;
+        startsAt?: string;
+        status?: { state?: string };
+      }>
+    >('/api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false');
+
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+
+    return raw.slice(0, 50).map((a, idx) => {
+      const labels = a.labels ?? {};
+      const annotations = a.annotations ?? {};
+      return {
+        fingerprint: a.fingerprint || `alert-${idx}`,
+        name: labels.alertname || annotations.summary || 'Unnamed Alert',
+        state: a.status?.state || 'active',
+        severity: labels.severity || 'warning',
+        summary: annotations.description || annotations.summary || annotations.message || '',
+        labels,
+        startsAt: a.startsAt || new Date().toISOString(),
+      };
+    });
+  } catch {
+    // User lacks alerting permission or Unified Alerting is disabled; degrade gracefully
+    return [];
   }
 }
 

@@ -6,6 +6,7 @@ import {
   detectLlmAvailability,
   parseAndValidateDiagnosticOutput,
   streamDiagnosticAnalysis,
+  streamDiagnosticFollowUp,
 } from './llmService';
 import { settingsToRedactionPolicy } from '../../utils/security';
 
@@ -144,5 +145,31 @@ describe('services/llm/llmService', () => {
     const res = parseAndValidateDiagnosticOutput('Plain text response without JSON block.', 'llm');
     expect(res.executiveSummary).toContain('Plain text response');
     expect(res.unknownInformation.length).toBeGreaterThan(0);
+  });
+
+  it('redacts secrets in follow-up SRE questions and streams grounded response', (done) => {
+    (llm.streamChatCompletions as jest.Mock).mockReturnValue(of('Check /var/log on Z: safely.'));
+    (llm.accumulateContent as jest.Mock).mockReturnValue((src: unknown) => src);
+
+    const mockDiag = parseAndValidateDiagnosticOutput('Z: drive 100% full on credit-cards', 'deterministic_fallback');
+    const handle = streamDiagnosticFollowUp(
+      'Why is Z: full with Bearer secret-follow-up-token-999?',
+      mockDiag,
+      settingsToRedactionPolicy({ redactionEnabled: true }),
+      'base',
+      10000,
+      {
+        onChunk: jest.fn(),
+        onComplete: (txt, redactionCount) => {
+          expect(txt).toContain('Z:');
+          expect(redactionCount).toBeGreaterThanOrEqual(1);
+          const sentPrompt = (llm.streamChatCompletions as jest.Mock).mock.calls[0][0].messages[1].content as string;
+          expect(sentPrompt).not.toContain('secret-follow-up-token-999');
+          done();
+        },
+        onError: done.fail,
+      }
+    );
+    expect(handle.redactionCount).toBeGreaterThanOrEqual(1);
   });
 });

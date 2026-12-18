@@ -19,7 +19,7 @@ import { executeStructuredRcaWorkflow } from '../features/root-cause-analysis/rc
 import { buildLogqlFromFilters, discoverLokiLabels, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { fetchFiringGrafanaAlerts, listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
@@ -152,7 +152,11 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
           }).catch(() => undefined)
         : Promise.resolve(undefined);
 
-      const [logsResult, tracesResult] = await Promise.all([lokiPromise, tempoPromise]);
+      const [logsResult, tracesResult, firingAlerts] = await Promise.all([
+        lokiPromise,
+        tempoPromise,
+        fetchFiringGrafanaAlerts(),
+      ]);
 
       const panelIdNum = selectedPanelId !== 'all' && !Number.isNaN(Number(selectedPanelId)) ? Number(selectedPanelId) : undefined;
       const res = await executeStructuredRcaWorkflow({
@@ -164,6 +168,7 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
         to: toRange || 'now',
         logsResult,
         tracesResult,
+        firingAlerts,
       });
 
       setRcaResult(res);
@@ -421,6 +426,9 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
               streamProgress={streamState}
               onSaveReport={() => void handleSave()}
               reportSavedMessage={saveMessage}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
             />
           </>
         )}

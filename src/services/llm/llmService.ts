@@ -353,6 +353,101 @@ function toStringArray(val: unknown): string[] {
   return val.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
 }
 
+export interface FollowUpStreamCallbacks {
+  onChunk: (accumulatedText: string) => void;
+  onComplete: (finalText: string, redactionCount: number) => void;
+  onError: (err: Error) => void;
+}
+
+/**
+ * Streams an interactive SRE follow-up answer grounded strictly in the already-collected
+ * diagnostic output and telemetry summary, enforcing full redaction and prompt-injection guards.
+ */
+export function streamDiagnosticFollowUp(
+  question: string,
+  diagnosisContext: StructuredDiagnosticOutput,
+  redactionPolicy: RedactionPolicy,
+  modelTier: PreferredModelTier = 'base',
+  timeoutMs = 60000,
+  callbacks: FollowUpStreamCallbacks
+): { cancel: () => void; redactionCount: number } {
+  const rawContext = JSON.stringify(
+    {
+      executiveSummary: diagnosisContext.executiveSummary,
+      overallSeverity: diagnosisContext.overallSeverity,
+      affectedResources: diagnosisContext.affectedResources,
+      confirmedObservations: diagnosisContext.confirmedObservations,
+      detectedIssues: diagnosisContext.detectedIssues,
+      rootCauseHypotheses: diagnosisContext.rootCauseHypotheses,
+      recommendedFixes: diagnosisContext.recommendedFixes,
+      suggestedQueries: diagnosisContext.suggestedQueries,
+    },
+    null,
+    2
+  ).slice(0, 14000);
+
+  const redactedCtx = redactTelemetryText(rawContext, redactionPolicy);
+  const redactedQ = redactTelemetryText(question.trim(), redactionPolicy);
+  const redactionCount = redactedCtx.redactionCount + redactedQ.redactionCount;
+
+  const messages: llm.Message[] = [
+    { role: 'system', content: SRE_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: [
+        'Answer the operator follow-up question concisely using ONLY the verified diagnostic evidence below.',
+        'Include specific entity labels, queries, read-only diagnostic commands, or alert expressions where helpful.',
+        '',
+        'Operator Question:',
+        redactedQ.text,
+        '',
+        'Diagnostic Evidence:',
+        wrapUntrustedTelemetry('diagnostic_summary', redactedCtx.text),
+      ].join('\n'),
+    },
+  ];
+
+  let latestText = '';
+  let finished = false;
+  const sub: Subscription = llm
+    .streamChatCompletions({
+      model: modelTier === 'large' ? llm.Model.LARGE : llm.Model.BASE,
+      messages,
+      temperature: 0.15,
+    })
+    .pipe(llm.accumulateContent(), timeout({ each: timeoutMs }))
+    .subscribe({
+      next: (accumulated) => {
+        latestText = accumulated;
+        callbacks.onChunk(accumulated);
+      },
+      error: (err) => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+      },
+      complete: () => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        callbacks.onComplete(latestText, redactionCount);
+      },
+    });
+
+  return {
+    redactionCount,
+    cancel: () => {
+      if (!finished) {
+        finished = true;
+        sub.unsubscribe();
+      }
+    },
+  };
+}
+
 function normalizeSeverity(val: unknown): SeverityLevel {
   return val === 'critical' || val === 'high' || val === 'medium' || val === 'low' || val === 'info' ? val : 'info';
 }

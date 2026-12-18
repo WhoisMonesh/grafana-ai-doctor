@@ -9,10 +9,12 @@ import {
   InlineField,
   InlineFieldRow,
   Input,
+  LinkButton,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
+import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
@@ -477,11 +479,23 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
               <Stack direction="column" gap={1}>
                 {visibleAnomalies.map((a) => (
                   <div key={a.id} style={{ borderBottom: '1px solid rgba(128,128,128,0.2)', paddingBottom: 8 }}>
-                    <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
-                      <SeverityBadge severity={a.severity} />
-                      <Badge text={a.type.replace(/_/g, ' ')} color="blue" />
-                      <strong>{a.panelTitle || a.seriesName}</strong>
-                      <span className={s.muted}>{a.timestamp}</span>
+                    <Stack direction="row" gap={1} alignItems="center" wrap="wrap" justifyContent="space-between">
+                      <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
+                        <SeverityBadge severity={a.severity} />
+                        <Badge text={a.type.replace(/_/g, ' ')} color="blue" />
+                        <strong>{a.panelTitle || a.seriesName}</strong>
+                        <span className={s.muted}>{a.timestamp}</span>
+                      </Stack>
+                      {scanMode === 'dashboard' && selectedUid && (
+                        <LinkButton
+                          size="sm"
+                          variant="secondary"
+                          icon="search"
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.RCA}?dashboardUid=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                        >
+                          Investigate in RCA
+                        </LinkButton>
+                      )}
                     </Stack>
                     <div style={{ marginTop: 4 }}>
                       <code>{a.seriesName}</code>
@@ -500,6 +514,9 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
           streamProgress={streamState}
           onSaveReport={() => void handleSaveReport()}
           reportSavedMessage={saveMessage}
+          llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+          redactionPolicy={redactionPolicy}
+          modelTier={settings?.preferredModel ?? 'base'}
         />
       </div>
     </PluginPage>

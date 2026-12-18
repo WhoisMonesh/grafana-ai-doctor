@@ -3,9 +3,9 @@ import { PluginPage } from '@grafana/runtime';
 import { Alert, Button, LinkButton, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
-import { listDatasourcesWithHealth, listInvestigationReports } from '../services/grafana/grafanaApi';
+import { fetchFiringGrafanaAlerts, listDatasourcesWithHealth, listInvestigationReports } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { AppPluginSettings, DatasourceHealthItem, InvestigationReport } from '../types';
+import { AppPluginSettings, DatasourceHealthItem, GrafanaAlertSnapshot, InvestigationReport } from '../types';
 import { settingsToRedactionPolicy } from '../utils/security';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
@@ -22,18 +22,21 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
   const [loadingTelemetry, setLoadingTelemetry] = useState(true);
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [reports, setReports] = useState<InvestigationReport[]>([]);
+  const [firingAlerts, setFiringAlerts] = useState<GrafanaAlertSnapshot[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadOverviewData = useCallback(async () => {
     setLoadingTelemetry(true);
     setLoadError(null);
     try {
-      const [dsItems, reportItems] = await Promise.all([
+      const [dsItems, reportItems, alertItems] = await Promise.all([
         listDatasourcesWithHealth(true),
         listInvestigationReports(),
+        fetchFiringGrafanaAlerts(),
       ]);
       setDatasources(dsItems);
       setReports(reportItems);
+      setFiringAlerts(alertItems);
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load Grafana telemetry overview.');
     } finally {
@@ -43,13 +46,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([listDatasourcesWithHealth(true), listInvestigationReports()])
-      .then(([dsItems, reportItems]) => {
+    void Promise.all([listDatasourcesWithHealth(true), listInvestigationReports(), fetchFiringGrafanaAlerts()])
+      .then(([dsItems, reportItems, alertItems]) => {
         if (!active) {
           return;
         }
         setDatasources(dsItems);
         setReports(reportItems);
+        setFiringAlerts(alertItems);
         setLoadError(null);
       })
       .catch((err: unknown) => {
@@ -257,6 +261,31 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
                   </ul>
                 )}
               </div>
+            </div>
+
+            <div className={s.card}>
+              <div className={s.cardHeader}>
+                <h4 style={{ margin: 0 }}>Active Firing Grafana Alerts ({firingAlerts.length})</h4>
+                <LinkButton size="sm" variant="secondary" href={`${PLUGIN_BASE_URL}/${ROUTES.RCA}`}>
+                  Correlate in RCA
+                </LinkButton>
+              </div>
+              {firingAlerts.length === 0 ? (
+                <p className={s.muted}>No active firing alerts returned by Grafana Unified Alerting (or alerting API is unavailable for your role).</p>
+              ) : (
+                <Stack direction="column" gap={1}>
+                  {firingAlerts.slice(0, 8).map((a) => (
+                    <div key={a.fingerprint} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                      <div>
+                        <strong>{a.name}</strong>{' '}
+                        <span className={s.muted}>• since {new Date(a.startsAt).toLocaleString()}</span>
+                        {a.summary && <div className={s.muted}>{a.summary}</div>}
+                      </div>
+                      <SeverityBadge severity={a.severity === 'critical' ? 'critical' : 'high'} />
+                    </div>
+                  ))}
+                </Stack>
+              )}
             </div>
           </>
         )}

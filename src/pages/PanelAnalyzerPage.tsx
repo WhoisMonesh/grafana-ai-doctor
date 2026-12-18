@@ -34,6 +34,7 @@ import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { CapacityBar } from '../components/TelemetryVisuals';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 interface PanelAnalyzerPageProps {
@@ -391,24 +392,43 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                   Observed Series & Labels ({activePanel.dataSummary.numericStats.length})
                 </h4>
                 <Stack direction="column" gap={0.5}>
-                  {activePanel.dataSummary.numericStats.slice(0, 15).map((ns, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        borderBottom: '1px solid rgba(128,128,128,0.15)',
-                        paddingBottom: 4,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <code>{ns.fieldName}</code>
-                      <span className={s.muted}>
-                        latest={ns.latest ?? 'N/A'} • max={ns.max ?? 'N/A'} • p95={ns.p95 ?? 'N/A'} • mean={ns.mean ?? 'N/A'} • min={ns.min ?? 'N/A'} ({ns.count} pts)
-                      </span>
-                    </div>
-                  ))}
+                  {activePanel.dataSummary.numericStats.slice(0, 15).map((ns, idx) => {
+                    const isPct = activePanel.unit === 'percent' || (activePanel.unit === 'percentunit' && (ns.latest ?? 0) <= 1.05);
+                    const pctVal =
+                      isPct && ns.latest !== null
+                        ? activePanel.unit === 'percentunit'
+                          ? ns.latest * 100
+                          : ns.latest
+                        : null;
+                    if (pctVal !== null && pctVal >= 0 && pctVal <= 105) {
+                      return (
+                        <CapacityBar
+                          key={idx}
+                          label={ns.fieldName}
+                          valuePercent={pctVal}
+                          detail={`max=${ns.max ?? 'N/A'}, mean=${ns.mean ?? 'N/A'}`}
+                        />
+                      );
+                    }
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          borderBottom: '1px solid rgba(128,128,128,0.15)',
+                          paddingBottom: 4,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <code>{ns.fieldName}</code>
+                        <span className={s.muted}>
+                          latest={ns.latest ?? 'N/A'} • max={ns.max ?? 'N/A'} • p95={ns.p95 ?? 'N/A'} • mean={ns.mean ?? 'N/A'} • min={ns.min ?? 'N/A'} ({ns.count} pts)
+                        </span>
+                      </div>
+                    );
+                  })}
                 </Stack>
               </div>
             )}
@@ -417,6 +437,9 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
               streamProgress={streamState}
               onSaveReport={() => void handleSaveReport()}
               reportSavedMessage={saveMessage}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
             />
           </>
         )}

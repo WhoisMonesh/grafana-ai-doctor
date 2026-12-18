@@ -350,6 +350,9 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
               onSaveReport={() => void handleSaveReport()}
               savingReport={saving}
               reportSavedMessage={saveMessage}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
             />
           </>
         )}

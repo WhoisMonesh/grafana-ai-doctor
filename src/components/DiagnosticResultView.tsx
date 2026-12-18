@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Alert, Button, Stack, useStyles2 } from '@grafana/ui';
-import { LlmStreamProgress, StructuredDiagnosticOutput } from '../types';
+import { LlmStreamProgress, PreferredModelTier, RedactionPolicy, StructuredDiagnosticOutput } from '../types';
 import { getDoctorSharedStyles } from '../styles/theme';
+import { generateGrafanaAlertRuleYaml } from '../utils/alertRuleHelper';
+import { FollowUpCopilot } from './FollowUpCopilot';
 import { ActionCategoryBadge, ConfidenceBadge, SeverityBadge } from './SeverityBadge';
 
 interface DiagnosticResultViewProps {
@@ -10,6 +12,9 @@ interface DiagnosticResultViewProps {
   onSaveReport?: () => void;
   savingReport?: boolean;
   reportSavedMessage?: string | null;
+  llmAvailable?: boolean;
+  redactionPolicy?: RedactionPolicy;
+  modelTier?: PreferredModelTier;
 }
 
 export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
@@ -18,6 +23,9 @@ export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
   onSaveReport,
   savingReport,
   reportSavedMessage,
+  llmAvailable = false,
+  redactionPolicy,
+  modelTier = 'base',
 }) => {
   const s = useStyles2(getDoctorSharedStyles);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -208,20 +216,44 @@ export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
                       <span>
                         <strong>{sq.label}</strong> <span className={s.muted}>({sq.datasourceType}) — {sq.purpose}</span>
                       </span>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon="copy"
-                        onClick={() => handleCopy(`sq-${idx}`, sq.query)}
-                      >
-                        {copiedKey === `sq-${idx}` ? 'Copied' : 'Copy Query'}
-                      </Button>
+                      <Stack direction="row" gap={0.5}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="bell"
+                          onClick={() =>
+                            handleCopy(
+                              `alert-${idx}`,
+                              generateGrafanaAlertRuleYaml(sq.label, sq.query, output.overallSeverity, sq.label)
+                            )
+                          }
+                        >
+                          {copiedKey === `alert-${idx}` ? 'Alert YAML Copied' : 'Copy Alert Rule YAML'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="copy"
+                          onClick={() => handleCopy(`sq-${idx}`, sq.query)}
+                        >
+                          {copiedKey === `sq-${idx}` ? 'Copied' : 'Copy Query'}
+                        </Button>
+                      </Stack>
                     </Stack>
                     <pre className={s.codeBox}>{sq.query}</pre>
                   </div>
                 ))}
               </Stack>
             </div>
+          )}
+
+          {redactionPolicy && (
+            <FollowUpCopilot
+              diagnosis={output}
+              llmAvailable={llmAvailable}
+              redactionPolicy={redactionPolicy}
+              modelTier={modelTier}
+            />
           )}
         </>
       )}

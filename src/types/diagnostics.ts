@@ -137,6 +137,16 @@ export interface DashboardSnapshot {
   collectedAt: string;
 }
 
+export interface GrafanaAlertSnapshot {
+  fingerprint: string;
+  name: string;
+  state: 'active' | 'suppressed' | 'unprocessed' | string;
+  severity: string;
+  summary: string;
+  labels: Record<string, string>;
+  startsAt: string;
+}
+
 export interface DashboardDiagnosticResult {
   snapshot: DashboardSnapshot;
   healthScore: DashboardHealthScore;

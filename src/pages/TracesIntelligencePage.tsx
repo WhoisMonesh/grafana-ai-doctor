@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -8,10 +9,12 @@ import {
   InlineField,
   InlineFieldRow,
   Input,
+  LinkButton,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
+import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import {
   discoverTraceServices,
   runTracesIntelligence,
@@ -39,6 +42,7 @@ interface TracesIntelligencePageProps {
 
 export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const location = useLocation();
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
@@ -46,7 +50,7 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
   const [discoveredServices, setDiscoveredServices] = useState<string[]>([]);
-  const [serviceFilter, setServiceFilter] = useState('');
+  const [serviceFilter, setServiceFilter] = useState(() => new URLSearchParams(location.search).get('service') || '');
   const [operationFilter, setOperationFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<TraceStatusFilter>('all');
   const [minSlowMs, setMinSlowMs] = useState('500');
@@ -54,8 +58,8 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
   const [limit, setLimit] = useState('25');
   const [traceId, setTraceId] = useState('');
   const [customQuery, setCustomQuery] = useState('');
-  const [fromRange, setFromRange] = useState('now-1h');
-  const [toRange, setToRange] = useState('now');
+  const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
+  const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -402,7 +406,14 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
                     >
                       <strong>{sv.serviceName}</strong>
                       <span className={s.muted}>
-                        spans={sv.spanCount} • errors={sv.errorCount} • P95={sv.p95Ms}ms • max={sv.maxMs}ms
+                        spans={sv.spanCount} • errors={sv.errorCount} • P95={sv.p95Ms}ms • max={sv.maxMs}ms{' '}
+                        <LinkButton
+                          size="sm"
+                          variant="secondary"
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.Logs}?service=${encodeURIComponent(sv.serviceName)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                        >
+                          Inspect Logs
+                        </LinkButton>
                       </span>
                     </div>
                   ))}
@@ -453,6 +464,9 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
               streamProgress={streamState}
               onSaveReport={() => void handleSaveReport()}
               reportSavedMessage={saveMessage}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
             />
           </>
         )}

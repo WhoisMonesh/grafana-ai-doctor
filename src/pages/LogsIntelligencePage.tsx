@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -9,10 +10,12 @@ import {
   InlineFieldRow,
   InlineSwitch,
   Input,
+  LinkButton,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
+import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import {
   buildLogqlFromFilters,
   discoverLokiLabels,
@@ -35,6 +38,7 @@ import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SeverityBadge } from '../components/SeverityBadge';
+import { LogTrendTimeline } from '../components/TelemetryVisuals';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 interface LogsIntelligencePageProps {
@@ -52,6 +56,7 @@ const FOCUS_OPTIONS: Array<{ label: string; value: LogFocusPreset }> = [
 
 export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const location = useLocation();
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
@@ -63,14 +68,14 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
   const [labelValues, setLabelValues] = useState<string[]>([]);
   const [selectedLabelValue, setSelectedLabelValue] = useState('');
   const [focusPreset, setFocusPreset] = useState<LogFocusPreset>('errors');
-  const [includeText, setIncludeText] = useState('');
+  const [includeText, setIncludeText] = useState(() => new URLSearchParams(location.search).get('service') || '');
   const [excludeText, setExcludeText] = useState('');
   const [useRegex, setUseRegex] = useState(false);
   const [maxLines, setMaxLines] = useState('1000');
   const [logql, setLogql] = useState('{job=~".+"} |= "error"');
   const [manualQueryEdited, setManualQueryEdited] = useState(false);
-  const [fromRange, setFromRange] = useState('now-1h');
-  const [toRange, setToRange] = useState('now');
+  const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
+  const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [patternSearch, setPatternSearch] = useState('');
@@ -454,12 +459,37 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
               </div>
             </div>
 
+            {result.timeBuckets && result.timeBuckets.length > 0 && <LogTrendTimeline buckets={result.timeBuckets} />}
+
             {result.topLabels && result.topLabels.length > 0 && (
               <div className={s.card}>
-                <h4 style={{ marginTop: 0 }}>Top Active Stream Labels</h4>
+                <div className={s.cardHeader}>
+                  <h4 style={{ margin: 0 }}>Top Active Stream Labels (Click to Filter / Trace)</h4>
+                  {(selectedLabelValue || includeText) && (
+                    <LinkButton
+                      size="sm"
+                      variant="secondary"
+                      icon="sitemap"
+                      href={`${PLUGIN_BASE_URL}/${ROUTES.Traces}?service=${encodeURIComponent(selectedLabelValue || includeText)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                    >
+                      Inspect Traces for &quot;{selectedLabelValue || includeText}&quot;
+                    </LinkButton>
+                  )}
+                </div>
                 <Stack direction="row" gap={1} wrap="wrap">
                   {result.topLabels.map((tl) => (
-                    <Badge key={`${tl.label}-${tl.value}`} text={`${tl.label}="${tl.value}" (${tl.count})`} color="blue" />
+                    <Button
+                      key={`${tl.label}-${tl.value}`}
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setSelectedLabel(tl.label);
+                        setSelectedLabelValue(tl.value);
+                        setManualQueryEdited(false);
+                      }}
+                    >
+                      {tl.label}=&quot;{tl.value}&quot; ({tl.count})
+                    </Button>
                   ))}
                 </Stack>
               </div>
@@ -554,6 +584,9 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
               streamProgress={streamState}
               onSaveReport={() => void handleSaveReport()}
               reportSavedMessage={saveMessage}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
             />
           </>
         )}
