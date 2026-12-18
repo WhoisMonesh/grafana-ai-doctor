@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.5 (2026-12-18)
+
+- Deepened Root Cause Analysis and deterministic saturation diagnosis with full series label preservation (`device`, `mountpoint`, `app`, `instance`), flatline 100% capacity exhaustion checks, and firing Grafana alert correlation.
+- Fixed false query execution errors on working panels by preserving complete panel target payloads, skipping hidden targets, resolving built-in interval variables (`$__interval`, `$__rate_interval`), and supporting native `DataSourceSrv.query()` fallback.
+- Added shared `TimeRangeSelector` (presets and custom ranges) to Panel Analyzer, Metrics Intelligence, Trace Intelligence, Logs Intelligence, Anomaly Detection, Dashboard Analyzer, and RCA.
+- Upgraded Logs Intelligence (auto-discovered Loki labels/values, LogQL builder, focus presets, regex/include/exclude filtering, trend timeline), Trace Intelligence (Tempo/Jaeger service discovery, status/duration/TraceQL filters, per-service stats), Anomaly Detection (algorithm/sensitivity/baseline split selectors, ad-hoc query mode, capacity anomalies), and added interactive follow-up Q&A plus Grafana Alert Rule YAML generation.
+
 ## 1.0.4 (2026-12-17)
 
 - Set `go 1.27.4` in `go.mod` for compatibility with Grafana Catalog's hosted `govulncheck` validator (`1.27.4`) while keeping `golang.org/x/net v0.64.0` and Release builds on Go `1.27.5`.
