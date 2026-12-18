@@ -253,6 +253,9 @@ export async function executePanelQueries(
         payload.maxLines = payload.maxLines || maxLines;
         payload.direction = payload.direction || 'backward';
       }
+      if (payload.scenarioId === 'csv_metric_values' && payload.csvValues && !payload.stringInput) {
+        payload.stringInput = payload.csvValues;
+      }
     }
 
     return payload;

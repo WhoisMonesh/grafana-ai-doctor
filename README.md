@@ -1,8 +1,26 @@
-# Grafana AI Doctor
+<p align="center">
+  <img src="src/img/logo.svg" alt="Grafana AI Doctor logo" width="96" height="96" />
+</p>
 
-**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an open-source Grafana App Plugin that provides evidence-backed dashboard diagnostics, panel troubleshooting, statistical anomaly detection, multi-signal telemetry analysis (metrics, logs, traces), and structured 10-step root-cause analysis.
+<h1 align="center">Grafana AI Doctor</h1>
 
-It integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@grafana/llm` for streaming AI synthesis and optional **Grafana MCP** tooling, while remaining fully functional in deterministic mode when LLM or MCP features are disabled or unconfigured.
+<p align="center">
+  Evidence-backed dashboard diagnostics, panel troubleshooting, statistical anomaly detection, multi-signal telemetry intelligence (metrics, logs, traces), and 10-step root cause analysis for Grafana.
+</p>
+
+---
+
+**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an open-source Grafana App Plugin that integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@grafana/llm` for streaming AI synthesis and optional **Grafana MCP** tooling, while remaining fully functional in deterministic mode when LLM or MCP features are disabled or unconfigured.
+
+## Screenshots
+
+| AI Overview & Data-Source Health | Dashboard Analyzer & Health Score |
+| --- | --- |
+| ![AI Overview](src/img/screenshots/ai-overview.png) | ![Dashboard Analyzer](src/img/screenshots/dashboard-analyzer.png) |
+
+| Panel Analyzer & Capacity Breakdown | 10-Step Root Cause Analysis |
+| --- | --- |
+| ![Panel Analyzer](src/img/screenshots/panel-analyzer.png) | ![Root Cause Analysis](src/img/screenshots/root-cause-analysis.png) |
 
 ## Key Features
 

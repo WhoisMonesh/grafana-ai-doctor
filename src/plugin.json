@@ -36,15 +36,19 @@
     ],
     "screenshots": [
       {
-        "name": "AI Overview & Health Summary",
+        "name": "AI Overview & Data-Source Health",
         "path": "img/screenshots/ai-overview.png"
       },
       {
-        "name": "Dashboard Analyzer & Health Score",
+        "name": "Dashboard Analyzer & Explainable Health Score",
         "path": "img/screenshots/dashboard-analyzer.png"
       },
       {
-        "name": "Root Cause Analysis & Remediation",
+        "name": "Panel Analyzer & Series Capacity Breakdown",
+        "path": "img/screenshots/panel-analyzer.png"
+      },
+      {
+        "name": "10-Step Root Cause Analysis Engine",
         "path": "img/screenshots/root-cause-analysis.png"
       }
     ],
