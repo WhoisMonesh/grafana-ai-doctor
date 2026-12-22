@@ -255,6 +255,16 @@ export const IncidentReportsPage: React.FC = () => {
                               .map((i) => i.title)
                               .join(', ') || 'None'}
                           </div>
+                          <div>
+                            <strong>Hypotheses Diff:</strong>{' '}
+                            {selected.diagnosis.rootCauseHypotheses[0]?.statement || 'None'} <strong>vs</strong>{' '}
+                            {compareTarget.diagnosis.rootCauseHypotheses[0]?.statement || 'None'}
+                          </div>
+                          <div>
+                            <strong>Affected Resources Diff:</strong>{' '}
+                            {selected.diagnosis.affectedResources.join(', ') || 'None'} <strong>vs</strong>{' '}
+                            {compareTarget.diagnosis.affectedResources.join(', ') || 'None'}
+                          </div>
                         </div>
                       )}
                     </div>

@@ -1,5 +1,10 @@
 import { getBackendSrv } from '@grafana/runtime';
-import { DiscoveredMetricSummary, MetricsAnalysisResult, PanelNumericSeriesStat } from '../../types';
+import {
+  DiscoveredMetricSummary,
+  GoldenSignalsSummary,
+  MetricsAnalysisResult,
+  PanelNumericSeriesStat,
+} from '../../types';
 import { executePanelQueries } from '../../services/datasource/datasourceService';
 
 export async function discoverPrometheusMetrics(datasourceUid: string): Promise<DiscoveredMetricSummary[]> {
@@ -300,4 +305,126 @@ export function buildCandidateQueriesForDatasource(
   }
 
   return [];
+}
+
+export interface GoldenSignalsOptions {
+  service?: string;
+  sloTargetPercent?: number;
+  customLatencyQuery?: string;
+  customTrafficQuery?: string;
+  customErrorsQuery?: string;
+  customSaturationQuery?: string;
+  from?: string;
+  to?: string;
+}
+
+export async function evaluateGoldenSignalsAndSlo(
+  datasourceUid: string,
+  datasourceType: string,
+  options: GoldenSignalsOptions = {}
+): Promise<GoldenSignalsSummary> {
+  const from = options.from || 'now-1h';
+  const to = options.to || 'now';
+  const service = (options.service || 'all-services').trim();
+  const sloTarget = Math.min(99.999, Math.max(80, options.sloTargetPercent ?? 99.9));
+  const labelMatcher = service && service !== 'all-services' ? `{service=~"${service}"}` : '';
+
+  const discovered =
+    datasourceType.toLowerCase().includes('prometheus') || datasourceType.toLowerCase().includes('mimir')
+      ? await discoverPrometheusMetrics(datasourceUid)
+      : [];
+  const names = new Set(discovered.map((m) => m.name));
+
+  const latencyQuery =
+    options.customLatencyQuery?.trim() ||
+    (names.has('http_request_duration_seconds_bucket')
+      ? `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket${labelMatcher}[5m]))) * 1000`
+      : '');
+  const trafficQuery =
+    options.customTrafficQuery?.trim() ||
+    (names.has('http_requests_total')
+      ? `sum(rate(http_requests_total${labelMatcher}[5m]))`
+      : names.has('http_server_requests_seconds_count')
+        ? `sum(rate(http_server_requests_seconds_count${labelMatcher}[5m]))`
+        : '');
+  const errorsQuery =
+    options.customErrorsQuery?.trim() ||
+    (names.has('http_requests_total')
+      ? `sum(rate(http_requests_total${service && service !== 'all-services' ? `{service=~"${service}", status=~"5.."}` : '{status=~"5.."}'}[5m])) / clamp_min(sum(rate(http_requests_total${labelMatcher}[5m])), 1e-9) * 100`
+      : '');
+  const saturationQuery =
+    options.customSaturationQuery?.trim() ||
+    (names.has('node_filesystem_avail_bytes') && names.has('node_filesystem_size_bytes')
+      ? 'max(100 - (node_filesystem_avail_bytes / clamp_min(node_filesystem_size_bytes, 1) * 100))'
+      : names.has('process_cpu_seconds_total')
+        ? `max(rate(process_cpu_seconds_total${labelMatcher}[5m]) * 100)`
+        : '');
+
+  const runOne = async (query: string): Promise<number | null> => {
+    if (!query) {
+      return null;
+    }
+    const out = await executePanelQueries(
+      [{ refId: 'G', datasourceUid, datasourceType, rawExpr: query }],
+      datasourceUid,
+      from,
+      to
+    );
+    return out.status === 'ok' ? out.summary.numericStats[0]?.latest ?? null : null;
+  };
+
+  const [latencyP95Ms, trafficRps, errorRatePercent, saturationPercent] = await Promise.all([
+    runOne(latencyQuery),
+    runOne(trafficQuery),
+    runOne(errorsQuery),
+    runOne(saturationQuery),
+  ]);
+
+  const errorBudgetPercent = Math.max(0.001, 100 - sloTarget);
+  let errorBudgetRemainingPercent: number | null = null;
+  let burnRate: number | null = null;
+  let burnRateStatus: GoldenSignalsSummary['burnRateStatus'] = 'unavailable';
+
+  if (errorRatePercent !== null) {
+    burnRate = Number((errorRatePercent / errorBudgetPercent).toFixed(2));
+    errorBudgetRemainingPercent = Number(Math.max(0, 100 - burnRate * 10).toFixed(1));
+    burnRateStatus = burnRate >= 6 ? 'fast_burn' : burnRate >= 1.5 ? 'slow_burn' : 'healthy';
+  }
+
+  const hasAny =
+    latencyP95Ms !== null || trafficRps !== null || errorRatePercent !== null || saturationPercent !== null;
+  const status: GoldenSignalsSummary['status'] = !hasAny
+    ? 'insufficient_data'
+    : (errorRatePercent !== null && errorRatePercent >= 5) ||
+        (saturationPercent !== null && saturationPercent >= 95) ||
+        burnRateStatus === 'fast_burn'
+      ? 'critical'
+      : (latencyP95Ms !== null && latencyP95Ms >= 1000) ||
+          (saturationPercent !== null && saturationPercent >= 85) ||
+          burnRateStatus === 'slow_burn'
+        ? 'degraded'
+        : 'healthy';
+
+  return {
+    service,
+    datasourceUid,
+    latencyP95Ms,
+    trafficRps,
+    errorRatePercent,
+    saturationPercent,
+    sloTargetPercent: sloTarget,
+    errorBudgetRemainingPercent,
+    burnRate,
+    burnRateStatus,
+    status,
+    discoveredQueries: [
+      ...(latencyQuery ? [{ signal: 'latency' as const, query: latencyQuery }] : []),
+      ...(trafficQuery ? [{ signal: 'traffic' as const, query: trafficQuery }] : []),
+      ...(errorsQuery ? [{ signal: 'errors' as const, query: errorsQuery }] : []),
+      ...(saturationQuery ? [{ signal: 'saturation' as const, query: saturationQuery }] : []),
+    ],
+    explanation: !hasAny
+      ? 'No matching Golden Signal metrics found automatically; specify custom query mappings above to evaluate SLO burn rate.'
+      : `Golden signals evaluated over ${from}..${to} against ${sloTarget}% SLO (allowed error budget=${errorBudgetPercent.toFixed(3)}%).`,
+  };
 }

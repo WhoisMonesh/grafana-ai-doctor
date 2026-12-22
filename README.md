@@ -2,10 +2,10 @@
   <img src="src/img/logo.svg" alt="Grafana AI Doctor logo" width="96" height="96" />
 </p>
 
-<h1 align="center">Grafana AI Doctor v2.0.0 — Unified Observability Intelligence Engine</h1>
+<h1 align="center">Grafana AI Doctor v2.1.0 — Advanced Correlation Intelligence</h1>
 
 <p align="center">
-  Evidence-driven Grafana diagnostics, cross-signal Metrics + Logs + Traces correlation, statistical anomaly detection, service dependency propagation mapping, and 10-step Root Cause Analysis built for Grafana.
+  Synchronized Logs + Metrics correlation, statistical cross-correlation lag analysis, Golden Signals &amp; SLO burn rate, deployment regression detection, multi-signal incident grouping, and evidence-backed RCA for Grafana.
 </p>
 
 ---
@@ -29,6 +29,11 @@ flowchart LR
 
 ## Key Features
 
+- **Logs + Metrics Correlation Workspace**: Dedicated navigation page with Automatic & Advanced query modes, interactive `SynchronizedTimelineView` (zoom, pan, crosshair tooltips, metric line + log histogram + deployment annotations), Pearson/Spearman/cross-correlation lag analysis, deployment regression detection, filterable Correlation Results Table, and 17-question evidence-grounded AI synthesis.
+- **Multi-Signal Correlation & Incident Grouping**: Unifies metrics, logs, traces, annotations, and firing alerts into deduplicated per-service incidents, separating unrelated simultaneous spikes.
+- **Four Golden Signals & SLO Error Budget**: Evaluates Latency P95, Traffic RPS, Error Rate %, and Saturation % with SLO burn-rate estimation and direct `"Correlate with Logs"` navigation.
+- **Cross-Signal Deep-Link Navigation**: Includes `"Correlate with Metrics"` on every Loki cluster row, `"Correlate with Logs and Metrics"` on Trace spans/dependencies, and direct panel/dashboard extension menus (`Analyze with AI Doctor`, `Correlate Logs + Metrics`, `Analyze Related Traces`, `Detect Anomalies`, `Investigate Root Cause`, `Open Incident Workspace`).
+- **Live Incident Monitor, Predictive OLS Intelligence & Service Dependency Map**: Dedicated workspaces for opt-in browser-session polling (`Start`/`Pause`/`Stop`), OLS regression capacity forecasting with `R²` quality gates & prediction intervals, and observed trace service topology filtering.
 - **Real-Time Telemetry Collection Engine**: Request deduplication, permission-aware 15s caching, bounded concurrency, `AbortSignal` cancellation, sample freshness classification (`fresh`, `stale`, `delayed`, `empty`), and material-change fingerprinting to avoid redundant LLM calls.
 - **Unified Metrics, Logs & Traces Correlation**: Weighted direct (`traceId`/`requestId`), contextual (`service` + `pod` + window), and weak (`timestamp_only` with causal disclaimers) correlation across signals, materialized in an expandable `EvidenceDrawerView` with Grafana Explore deep links.
 - **10-Tab Root Cause Analysis Workspace**: Inspect Executive Summary, 10-Step Root Cause Trace (evaluating preceding & `-24h` baseline candidates), Metrics Baseline Deltas, Logs, Traces, Cross-Signal Correlations, Chronological Incident Timeline, Interactive Service Dependency & Failure Propagation Graph, Evidence Registry, and Read-Only Remediations — with Live Auto-Refresh (`Off / 15s / 30s / 60s`).
@@ -44,9 +49,9 @@ flowchart LR
 | --- | --- |
 | ![AI Overview](src/img/screenshots/ai-overview.png) | ![Dashboard Analyzer](src/img/screenshots/dashboard-analyzer.png) |
 
-| Panel Analyzer & Capacity Breakdown | 10-Step Root Cause Analysis |
+| Logs + Metrics Correlation Workspace | 10-Step Root Cause Analysis |
 | --- | --- |
-| ![Panel Analyzer](src/img/screenshots/panel-analyzer.png) | ![Root Cause Analysis](src/img/screenshots/root-cause-analysis.png) |
+| ![Logs + Metrics Correlation](src/img/screenshots/logs-metrics-correlation.png) | ![Root Cause Analysis](src/img/screenshots/root-cause-analysis.png) |
 
 ## Supported Data Sources & Versions
 

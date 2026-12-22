@@ -24,8 +24,23 @@ const LogsIntelligencePage = lazy(() =>
 const TracesIntelligencePage = lazy(() =>
   import('../../pages/TracesIntelligencePage').then((m) => ({ default: m.TracesIntelligencePage }))
 );
+const LogsMetricsCorrelationPage = lazy(() =>
+  import('../../pages/LogsMetricsCorrelationPage').then((m) => ({ default: m.LogsMetricsCorrelationPage }))
+);
+const MultiSignalCorrelationPage = lazy(() =>
+  import('../../pages/MultiSignalCorrelationPage').then((m) => ({ default: m.MultiSignalCorrelationPage }))
+);
 const AnomalyDetectionPage = lazy(() =>
   import('../../pages/AnomalyDetectionPage').then((m) => ({ default: m.AnomalyDetectionPage }))
+);
+const ServiceDependencyMapPage = lazy(() =>
+  import('../../pages/ServiceDependencyMapPage').then((m) => ({ default: m.ServiceDependencyMapPage }))
+);
+const LiveIncidentMonitorPage = lazy(() =>
+  import('../../pages/LiveIncidentMonitorPage').then((m) => ({ default: m.LiveIncidentMonitorPage }))
+);
+const PredictiveIntelligencePage = lazy(() =>
+  import('../../pages/PredictiveIntelligencePage').then((m) => ({ default: m.PredictiveIntelligencePage }))
 );
 const IncidentReportsPage = lazy(() =>
   import('../../pages/IncidentReportsPage').then((m) => ({ default: m.IncidentReportsPage }))
@@ -44,7 +59,12 @@ function App(props: AppRootProps<Partial<AppPluginSettings>>) {
         <Route path={ROUTES.Metrics} element={<MetricsIntelligencePage settings={settings} />} />
         <Route path={ROUTES.Logs} element={<LogsIntelligencePage settings={settings} />} />
         <Route path={ROUTES.Traces} element={<TracesIntelligencePage settings={settings} />} />
+        <Route path={ROUTES.LogsMetricsCorrelation} element={<LogsMetricsCorrelationPage settings={settings} />} />
+        <Route path={ROUTES.MultiSignalCorrelation} element={<MultiSignalCorrelationPage settings={settings} />} />
         <Route path={ROUTES.Anomalies} element={<AnomalyDetectionPage settings={settings} />} />
+        <Route path={ROUTES.DependencyMap} element={<ServiceDependencyMapPage />} />
+        <Route path={ROUTES.LiveMonitor} element={<LiveIncidentMonitorPage settings={settings} />} />
+        <Route path={ROUTES.Predictive} element={<PredictiveIntelligencePage settings={settings} />} />
         <Route path={ROUTES.Reports} element={<IncidentReportsPage />} />
         <Route path="*" element={<OverviewPage settings={settings} />} />
       </Routes>

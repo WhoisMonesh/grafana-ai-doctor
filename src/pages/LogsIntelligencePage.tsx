@@ -556,6 +556,14 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
                         <span className={s.muted}>
                           {c.firstSeen} → {c.lastSeen}
                         </span>
+                        <LinkButton
+                          size="sm"
+                          variant="secondary"
+                          icon="link"
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsLoki=${encodeURIComponent(result.datasourceUid)}&service=${encodeURIComponent(c.service || '')}&customLogql=${encodeURIComponent(result.queryUsed)}&pattern=${encodeURIComponent(c.pattern.slice(0, 60))}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                        >
+                          Correlate with Metrics
+                        </LinkButton>
                       </Stack>
                       <div style={{ marginTop: 6 }}>
                         <strong>Pattern:</strong> <code>{c.pattern}</code>

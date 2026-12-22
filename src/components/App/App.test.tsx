@@ -1,7 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppRootProps, PluginType } from '@grafana/data';
-import { render, waitFor } from '@testing-library/react';
+import { render, cleanup, waitFor } from '@testing-library/react';
 import App from './App';
 
 jest.mock('@grafana/llm', () => ({
@@ -47,9 +47,13 @@ describe('Components/App', () => {
     } as unknown as AppRootProps;
   });
 
+  afterEach(() => {
+    cleanup();
+  });
+
   test('renders AI Overview route cleanly', async () => {
     const { getByText } = render(
-      <MemoryRouter>
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <App {...props} />
       </MemoryRouter>
     );

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0 (2026-12-22) — Advanced Correlation Intelligence
+
+### Highlights
+- **Dedicated Navigation & Routes (`src/plugin.json`, `src/constants.ts`, `src/components/App/App.tsx`)**: Added direct top-level navigation pages for **Logs + Metrics Correlation**, **Multi-Signal Correlation**, **Service Dependency Map**, **Live Incident Monitor**, and **Predictive Intelligence**.
+- **Logs + Metrics Correlation Workspace (`src/pages/LogsMetricsCorrelationPage.tsx`, `src/services/correlation/logsMetricsEngine.ts`)**: Automatic Mode (one-click metric/log discovery + service ambiguity chooser) & Advanced Query Mode (custom PromQL/LogQL, lag tolerance, statistical method selector), **Deployment Regression Detection**, **Sortable/Filterable Correlation Table**, **17-Question AI Reasoning Synthesis**, and expandable Evidence Inspector.
+- **Statistical Correlation Algorithms (`src/services/correlation/statisticalCorrelation.ts`)**: Time-bucket alignment, Pearson correlation (`r`), Spearman rank (`ρ`), cross-correlation with optimal time-lag precedence, rolling correlation, event coincidence score, CUSUM change-point index, traffic-adjusted log error rate, minimum-sample/zero-variance guards, and explicit causal disclaimers.
+- **Synchronized Interactive Timeline (`src/components/SynchronizedTimelineView.tsx`)**: Synchronized SVG chart showing metrics line + baseline band alongside log error histogram, anomaly shading, deployment annotations, trace markers, zoom/pan, crosshair tooltips, and clickable interval filtering.
+- **Four Golden Signals & SLO Error Budget (`src/features/metrics-analysis/metricsIntelligence.ts`, `MetricsIntelligencePage.tsx`)**: Latency P95, Traffic RPS, Error Rate %, Saturation %, Error Budget Remaining %, fast/slow burn rate status, and custom mapping support.
+- **Cross-Signal Deep-Link Navigation**: Added **"Correlate with Metrics"** on every Log Cluster in `LogsIntelligencePage`, **"Correlate with Logs and Metrics"** on Trace spans/dependencies in `TracesIntelligencePage`, and one-click dashboard/panel menus in `module.tsx` (`Analyze with AI Doctor`, `Correlate Logs + Metrics`, `Analyze Related Traces`, `Detect Anomalies`, `Investigate Root Cause`, `Open Incident Workspace`).
+- **Live Incident Monitor, Predictive OLS Intelligence, Multi-Signal Incident Grouping & Service Map**: Added `LiveIncidentMonitorPage` (opt-in browser-session polling with Pause/Stop/Start), `PredictiveIntelligencePage` (OLS trend regression with R² quality gates & 95% prediction intervals), `MultiSignalCorrelationPage` + `groupCorrelatedIncidents`, `ServiceDependencyMapPage`, and enhanced report diffing in `IncidentReportsPage`.
+
 ## 2.0.0 (2026-12-22) — Unified Observability Intelligence Engine
 
 ### Highlights

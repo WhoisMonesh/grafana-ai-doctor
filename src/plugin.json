@@ -48,6 +48,10 @@
         "path": "img/screenshots/panel-analyzer.png"
       },
       {
+        "name": "Logs + Metrics Correlation Workspace",
+        "path": "img/screenshots/logs-metrics-correlation.png"
+      },
+      {
         "name": "10-Step Root Cause Analysis Engine",
         "path": "img/screenshots/root-cause-analysis.png"
       }
@@ -114,9 +118,49 @@
     },
     {
       "type": "page",
+      "name": "Logs + Metrics Correlation",
+      "icon": "link",
+      "path": "/a/%PLUGIN_ID%/logs-metrics-correlation",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Multi-Signal Correlation",
+      "icon": "link",
+      "path": "/a/%PLUGIN_ID%/multi-signal-correlation",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
       "name": "Anomaly Detection",
       "icon": "exclamation-triangle",
       "path": "/a/%PLUGIN_ID%/anomalies",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Service Dependency Map",
+      "icon": "sitemap",
+      "path": "/a/%PLUGIN_ID%/dependency-map",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Live Incident Monitor",
+      "icon": "bolt",
+      "path": "/a/%PLUGIN_ID%/live-monitor",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Predictive Intelligence",
+      "icon": "monitor",
+      "path": "/a/%PLUGIN_ID%/predictive",
       "addToNav": true,
       "defaultNav": false
     },
@@ -140,13 +184,33 @@
   "extensions": {
     "addedLinks": [
       {
-        "title": "AI Doctor: Analyze Panel",
+        "title": "Analyze with AI Doctor",
         "description": "Diagnose panel queries, returned frames, thresholds, and root causes with Grafana AI Doctor",
         "targets": ["grafana/dashboard/panel/menu"]
       },
       {
-        "title": "AI Doctor: Analyze Dashboard",
-        "description": "Run full dashboard health scoring and cross-panel diagnostics in Grafana AI Doctor",
+        "title": "Correlate Logs + Metrics",
+        "description": "Correlate panel metrics directly with application logs and error signatures in Grafana AI Doctor",
+        "targets": ["grafana/dashboard/panel/menu", "grafana/commandpalette/action"]
+      },
+      {
+        "title": "Analyze Related Traces",
+        "description": "Inspect distributed Tempo/Jaeger spans and critical paths for this time window",
+        "targets": ["grafana/dashboard/panel/menu"]
+      },
+      {
+        "title": "Detect Anomalies",
+        "description": "Run statistical MAD, Z-score, EWMA, and change-point anomaly scans on this panel",
+        "targets": ["grafana/dashboard/panel/menu"]
+      },
+      {
+        "title": "Investigate Root Cause",
+        "description": "Launch 10-step structured root cause analysis inheriting dashboard, panel, and time range",
+        "targets": ["grafana/dashboard/panel/menu"]
+      },
+      {
+        "title": "Open Incident Workspace",
+        "description": "Open Multi-Signal Correlation & Incident Investigation Workspace in Grafana AI Doctor",
         "targets": ["grafana/dashboard/panel/menu", "grafana/commandpalette/action"]
       },
       {

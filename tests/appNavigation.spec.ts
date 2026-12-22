@@ -17,8 +17,26 @@ test.describe('Grafana AI Doctor navigation', () => {
     await expect(page.getByTestId('panel-analyzer-page')).toBeVisible();
   });
 
-  test('RCA, Metrics, Logs, Traces, Anomalies, and Reports render successfully', async ({ gotoPage, page }) => {
-    for (const route of [ROUTES.RCA, ROUTES.Metrics, ROUTES.Logs, ROUTES.Traces, ROUTES.Anomalies, ROUTES.Reports]) {
+  test('Logs + Metrics Correlation & Multi-Signal Workspaces render successfully', async ({ gotoPage, page }) => {
+    await gotoPage(`/${ROUTES.LogsMetricsCorrelation}`);
+    await expect(page.getByTestId('logs-metrics-correlation-page')).toBeVisible();
+
+    await gotoPage(`/${ROUTES.MultiSignalCorrelation}`);
+    await expect(page.getByTestId('multi-signal-correlation-page')).toBeVisible();
+  });
+
+  test('RCA, Metrics, Logs, Traces, Anomalies, Dependency Map, Live Monitor, Predictive, and Reports render successfully', async ({ gotoPage, page }) => {
+    for (const route of [
+      ROUTES.RCA,
+      ROUTES.Metrics,
+      ROUTES.Logs,
+      ROUTES.Traces,
+      ROUTES.Anomalies,
+      ROUTES.DependencyMap,
+      ROUTES.LiveMonitor,
+      ROUTES.Predictive,
+      ROUTES.Reports,
+    ]) {
       await gotoPage(`/${route}`);
       await expect(page.locator('h2')).toBeVisible();
     }

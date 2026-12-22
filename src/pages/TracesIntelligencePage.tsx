@@ -475,7 +475,15 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
                           text={sp.category.replace(/_/g, ' ')}
                           color={sp.category === 'failed_span' ? 'red' : 'orange'}
                         />{' '}
-                        <strong>{sp.serviceName}</strong> / {sp.operationName} ({sp.durationMs} ms)
+                        <strong>{sp.serviceName}</strong> / {sp.operationName} ({sp.durationMs} ms){' '}
+                        <LinkButton
+                          size="sm"
+                          variant="secondary"
+                          icon="link"
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?service=${encodeURIComponent(sp.serviceName)}&traceId=${encodeURIComponent(sp.traceId)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                        >
+                          Correlate with Logs and Metrics
+                        </LinkButton>
                         <div className={s.muted}>
                           Trace <code>{sp.traceId}</code> {sp.errorMessage ? `• ${sp.errorMessage}` : ''}
                         </div>

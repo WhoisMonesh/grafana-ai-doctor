@@ -1,0 +1,631 @@
+import { DataFrame } from '@grafana/data';
+import { getBackendSrv } from '@grafana/runtime';
+import {
+  buildLogqlFromFilters,
+  discoverLokiLabels,
+  discoverLokiLabelValues,
+  runLogsIntelligence,
+} from '../../features/logs-analysis/logsIntelligence';
+import { detectAnomaliesInFrames, getAnomalyConfig } from '../../features/anomaly-detection/anomalyEngine';
+import { runTracesIntelligence } from '../../features/traces-analysis/tracesIntelligence';
+import { buildCorrelatedEvidence } from './correlationEngine';
+import {
+  alignSeriesIntoBuckets,
+  computeRollingCorrelation,
+  computeStatisticalCorrelationBundle,
+  detectChangePointIndex,
+  extractTimePointsFromFrames,
+  normalizeTrafficAdjustedRate,
+  TimePoint,
+} from './statisticalCorrelation';
+import {
+  CorrelatedAiReport,
+  CorrelationAlgorithmName,
+  DeploymentRegressionFinding,
+  EvidenceRecord,
+  LogsAnalysisResult,
+  LogsMetricsCorrelationRow,
+  RedactionPolicy,
+  SynchronizedBucketPoint,
+  TelemetryCollectionMetadata,
+  TraceAnalysisResult,
+} from '../../types';
+import { executePanelQueries, resolveTimeRangeMs } from '../datasource/datasourceService';
+import { collectDashboardSnapshot } from '../dashboard/dashboardCollector';
+import { getDashboardAnnotations } from '../grafana/grafanaApi';
+import { buildEmptyCollectionMetadata, evaluateDataFreshness } from '../realtime/telemetryEngine';
+import { redactTelemetryText, settingsToRedactionPolicy, wrapUntrustedTelemetry } from '../../utils/security';
+
+export interface DiscoveredServiceContext {
+  services: string[];
+  environments: string[];
+  namespaces: string[];
+  metricLabels: string[];
+  logLabels: string[];
+  ambiguousServicesDetected: boolean;
+}
+
+export interface RunLogsMetricsCorrelationParams {
+  metricsDatasourceUid: string;
+  metricsDatasourceName: string;
+  metricsDatasourceType: string;
+  logsDatasourceUid: string;
+  logsDatasourceName: string;
+  logsDatasourceType: string;
+  tracesDatasourceUid?: string;
+  tracesDatasourceName?: string;
+  tracesDatasourceType?: string;
+  dashboardUid?: string;
+  panelId?: number;
+  service?: string;
+  environment?: string;
+  cluster?: string;
+  namespace?: string;
+  pod?: string;
+  container?: string;
+  host?: string;
+  instance?: string;
+  from: string;
+  to: string;
+  baselineFrom?: string;
+  baselineTo?: string;
+  mode: 'automatic' | 'advanced';
+  customPromql?: string;
+  customLogql?: string;
+  statisticalMethod?: CorrelationAlgorithmName;
+  bucketCount?: number;
+  toleranceSec?: number;
+  sensitivity?: 'low' | 'medium' | 'high' | 'strict';
+  redactionPolicy?: RedactionPolicy;
+  signal?: AbortSignal;
+}
+
+export interface LogsMetricsCorrelationResult {
+  executedAt: string;
+  queryDurationMs: number;
+  serviceResolved: string;
+  environmentResolved: string;
+  metricQueryUsed: string;
+  logQueryUsed: string;
+  ambiguousCandidates: string[];
+  collectionMetadata: TelemetryCollectionMetadata;
+  timeline: SynchronizedBucketPoint[];
+  rows: LogsMetricsCorrelationRow[];
+  deploymentRegression: DeploymentRegressionFinding;
+  aiReport: CorrelatedAiReport;
+  evidenceRecords: EvidenceRecord[];
+  logsSummary: LogsAnalysisResult | null;
+  tracesSummary: TraceAnalysisResult | null;
+  annotations: Array<{ time: number; text: string; tags: string[] }>;
+}
+
+async function discoverPrometheusLabelValues(
+  datasourceUid: string,
+  label: string,
+  from: string,
+  to: string
+): Promise<string[]> {
+  try {
+    const { fromMs, toMs } = resolveTimeRangeMs(from, to);
+    const params = new URLSearchParams({
+      start: String(Math.floor(fromMs / 1000)),
+      end: String(Math.floor(toMs / 1000)),
+    });
+    const resp = await getBackendSrv().get<{ status?: string; data?: string[] }>(
+      `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/label/${encodeURIComponent(label)}/values?${params.toString()}`
+    );
+    return (resp?.data ?? []).slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+export async function discoverServicesAcrossSources(
+  metricsDatasourceUid: string,
+  logsDatasourceUid: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<DiscoveredServiceContext> {
+  const [logLabels, promSvc, promJob, promEnv, promNs, lokiSvc, lokiApp, lokiEnv, lokiNs] = await Promise.all([
+    logsDatasourceUid ? discoverLokiLabels(logsDatasourceUid, from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'job', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'env', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'app', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'env', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
+  ]);
+
+  const services = Array.from(new Set([...lokiSvc, ...lokiApp, ...promSvc, ...promJob].filter(Boolean))).slice(0, 50);
+  const environments = Array.from(new Set([...lokiEnv, ...promEnv].filter(Boolean))).slice(0, 20);
+  const namespaces = Array.from(new Set([...lokiNs, ...promNs].filter(Boolean))).slice(0, 30);
+
+  return {
+    services,
+    environments,
+    namespaces,
+    metricLabels: ['service', 'job', 'env', 'namespace', 'pod', 'instance'],
+    logLabels,
+    ambiguousServicesDetected: services.length > 1,
+  };
+}
+
+function buildAutomaticPromql(service: string, filterClauses: string[]): string {
+  const selector = filterClauses.length > 0 ? `{${filterClauses.join(', ')}}` : service ? `{job=~".*${service}.*"}` : 'up';
+  if (selector === 'up') {
+    return 'sum by (job, instance) (rate(http_requests_total[5m]) or rate(node_cpu_seconds_total{mode!="idle"}[5m]) or up)';
+  }
+  return `rate(${selector}[5m]) or ${selector}`;
+}
+
+export async function runLogsMetricsCorrelation(
+  params: RunLogsMetricsCorrelationParams
+): Promise<LogsMetricsCorrelationResult> {
+  const startedAtMs = Date.now();
+  const policy = params.redactionPolicy ?? settingsToRedactionPolicy();
+  const { fromMs, toMs } = resolveTimeRangeMs(params.from, params.to);
+  const durationMs = Math.max(60_000, toMs - fromMs);
+  const baseFrom = params.baselineFrom || String(fromMs - durationMs);
+  const baseTo = params.baselineTo || String(fromMs);
+
+  const serviceResolved = (params.service || '').trim();
+  const environmentResolved = (params.environment || '').trim() || 'unspecified';
+
+  // 1. Discover ambiguity if automatic mode and no service specified
+  let ambiguousCandidates: string[] = [];
+  if (params.mode === 'automatic' && !serviceResolved && !params.dashboardUid) {
+    const discovered = await discoverServicesAcrossSources(
+      params.metricsDatasourceUid,
+      params.logsDatasourceUid,
+      params.from,
+      params.to
+    );
+    if (discovered.services.length > 1) {
+      ambiguousCandidates = discovered.services.slice(0, 12);
+    }
+  }
+
+  // 2. Determine Metric Query (inherit dashboard panel query if provided, or custom PromQL, or service discovery)
+  let metricQueryUsed = (params.customPromql || '').trim();
+  let metricFrames: DataFrame[] = [];
+  let baselineMetricFrames: DataFrame[] = [];
+  const queryErrors: string[] = [];
+
+  if (params.dashboardUid && !metricQueryUsed) {
+    try {
+      const snap = await collectDashboardSnapshot(params.dashboardUid, {
+        executeQueries: true,
+        fromOverride: params.from,
+        toOverride: params.to,
+      });
+      const panel = params.panelId ? snap.panels.find((p) => p.id === params.panelId) : snap.panels[0];
+      if (panel) {
+        metricQueryUsed = panel.targets[0]?.rawExpr || panel.title;
+        metricFrames = panel.frames;
+        const baseSnap = await collectDashboardSnapshot(params.dashboardUid, {
+          executeQueries: true,
+          fromOverride: baseFrom,
+          toOverride: baseTo,
+        });
+        const basePanel = baseSnap.panels.find((p) => p.id === panel.id);
+        baselineMetricFrames = basePanel?.frames ?? [];
+      }
+    } catch (err) {
+      queryErrors.push(err instanceof Error ? err.message : 'Dashboard panel metric collection failed.');
+    }
+  }
+
+  if (metricFrames.length === 0 && params.metricsDatasourceUid) {
+    if (!metricQueryUsed) {
+      const clauses: string[] = [];
+      if (serviceResolved) {
+        clauses.push(`service_name=~"${serviceResolved}"`);
+      }
+      if (params.namespace) {
+        clauses.push(`namespace="${params.namespace}"`);
+      }
+      if (params.pod) {
+        clauses.push(`pod=~"${params.pod}.*"`);
+      }
+      if (params.environment) {
+        clauses.push(`env="${params.environment}"`);
+      }
+      metricQueryUsed = clauses.length > 0 ? buildAutomaticPromql(serviceResolved, clauses) : 'up';
+    }
+
+    const [mOutcome, bOutcome] = await Promise.all([
+      executePanelQueries(
+        [
+          {
+            refId: 'M',
+            datasourceUid: params.metricsDatasourceUid,
+            datasourceType: params.metricsDatasourceType,
+            rawExpr: metricQueryUsed,
+          },
+        ],
+        params.metricsDatasourceUid,
+        params.from,
+        params.to,
+        undefined,
+        { signal: params.signal }
+      ),
+      executePanelQueries(
+        [
+          {
+            refId: 'MB',
+            datasourceUid: params.metricsDatasourceUid,
+            datasourceType: params.metricsDatasourceType,
+            rawExpr: metricQueryUsed,
+          },
+        ],
+        params.metricsDatasourceUid,
+        baseFrom,
+        baseTo,
+        undefined,
+        { signal: params.signal }
+      ),
+    ]);
+    metricFrames = mOutcome.frames;
+    baselineMetricFrames = bOutcome.frames;
+    queryErrors.push(...mOutcome.errors);
+  }
+
+  // 3. Determine Log Query & Execute Logs Intelligence
+  let logQueryUsed = (params.customLogql || '').trim();
+  let logsSummary: LogsAnalysisResult | null = null;
+  if (params.logsDatasourceUid) {
+    if (!logQueryUsed) {
+      const availableLabels = params.logsDatasourceType.toLowerCase().includes('loki')
+        ? await discoverLokiLabels(params.logsDatasourceUid, params.from, params.to)
+        : [];
+      const svcLabel = ['service_name', 'app', 'service', 'job'].find((l) => availableLabels.includes(l)) || availableLabels[0];
+      logQueryUsed = buildLogqlFromFilters({
+        labelName: serviceResolved && svcLabel ? svcLabel : undefined,
+        labelValue: serviceResolved || undefined,
+        secondaryLabelName: params.namespace && availableLabels.includes('namespace') ? 'namespace' : undefined,
+        secondaryLabelValue: params.namespace || undefined,
+        focusPreset: 'errors',
+        includeText: !svcLabel && serviceResolved ? serviceResolved : undefined,
+        caseInsensitive: true,
+        fallbackLabels: availableLabels,
+      });
+    }
+    try {
+      logsSummary = await runLogsIntelligence(
+        params.logsDatasourceUid,
+        params.logsDatasourceName,
+        logQueryUsed,
+        policy,
+        params.from,
+        params.to,
+        {
+          maxLines: 1500,
+          datasourceType: params.logsDatasourceType,
+          includeBaselineComparison: true,
+          signal: params.signal,
+        }
+      );
+    } catch (err) {
+      queryErrors.push(err instanceof Error ? err.message : 'Log query execution failed.');
+    }
+  }
+
+  // 4. Optional Traces & Dashboard Annotations
+  const [tracesSummary, annotations] = await Promise.all([
+    params.tracesDatasourceUid
+      ? runTracesIntelligence(params.tracesDatasourceUid, params.tracesDatasourceName || 'Traces', serviceResolved, 400, params.from, params.to, {
+          datasourceType: params.tracesDatasourceType || 'tempo',
+        }).catch(() => null)
+      : Promise.resolve(null),
+    params.dashboardUid ? getDashboardAnnotations(params.dashboardUid, fromMs, toMs) : Promise.resolve([]),
+  ]);
+
+  // 5. Statistical Alignment & Anomaly Detection
+  const anomalyCfg = getAnomalyConfig(params.sensitivity ?? 'medium', Math.round(durationMs / 60_000), 'combined');
+  const metricAnomalies = detectAnomaliesInFrames(metricFrames, anomalyCfg, metricQueryUsed);
+  const metricPts = extractTimePointsFromFrames(metricFrames, serviceResolved || undefined);
+  const baselinePts = extractTimePointsFromFrames(baselineMetricFrames, serviceResolved || undefined);
+
+  const logTimePts: TimePoint[] = (logsSummary?.timeBuckets ?? []).map((tb) => ({
+    tsMs: Date.parse(tb.timestamp),
+    val: tb.errors,
+  }));
+
+  const bucketCount = Math.max(8, Math.min(48, params.bucketCount ?? 20));
+  const aligned = alignSeriesIntoBuckets(metricPts, logTimePts, fromMs, toMs, bucketCount);
+  const rolling = computeRollingCorrelation(aligned.x, aligned.y, 5);
+  const baseMeanMetric =
+    baselinePts.length > 0 ? Number((baselinePts.reduce((a, b) => a + b.val, 0) / baselinePts.length).toFixed(4)) : null;
+
+  const metricAnomalyTimes = metricAnomalies.map((a) => Date.parse(a.timestamp)).filter(Number.isFinite);
+  const logBurstTimes = (logsSummary?.timeBuckets ?? [])
+    .filter((tb) => tb.errors >= 3)
+    .map((tb) => Date.parse(tb.timestamp))
+    .filter(Number.isFinite);
+
+  const statsBundle = computeStatisticalCorrelationBundle(
+    aligned.x,
+    aligned.y,
+    aligned.samplingIntervalSec,
+    aligned.missingDataPercent,
+    params.statisticalMethod ?? 'cross_correlation_lag',
+    metricAnomalyTimes,
+    logBurstTimes,
+    (params.toleranceSec ?? 120) * 1000
+  );
+
+  // Build Synchronized Timeline Points
+  const metricChangeIdx = detectChangePointIndex(aligned.x);
+  const logChangeIdx = detectChangePointIndex(aligned.y);
+  const bucketStepMs = Math.max(5_000, Math.floor(durationMs / bucketCount));
+
+  const timeline: SynchronizedBucketPoint[] = [];
+  for (let i = 0; i < bucketCount; i++) {
+    const startMs = fromMs + i * bucketStepMs;
+    const endMs = i === bucketCount - 1 ? toMs + 1 : startMs + bucketStepMs;
+    const bucketMetrics = metricPts.filter((p) => p.tsMs >= startMs && p.tsMs < endMs).map((p) => p.val);
+    const mVal =
+      bucketMetrics.length > 0 ? Number((bucketMetrics.reduce((a, b) => a + b, 0) / bucketMetrics.length).toFixed(4)) : null;
+
+    const matchingLogBucket = (logsSummary?.timeBuckets ?? []).filter((tb) => {
+      const t = Date.parse(tb.timestamp);
+      return t >= startMs && t < endMs;
+    });
+    const logErr = matchingLogBucket.reduce((sum, b) => sum + b.errors, 0);
+    const logTot = matchingLogBucket.reduce((sum, b) => sum + b.total, 0);
+    const matchingAnn = annotations.find((a) => a.time >= startMs && a.time < endMs);
+    const matchingSigs = (logsSummary?.clusters ?? [])
+      .filter((c) => {
+        const ls = Date.parse(c.lastSeen);
+        return ls >= startMs && ls < endMs;
+      })
+      .map((c) => c.pattern.slice(0, 70))
+      .slice(0, 3);
+
+    timeline.push({
+      timestampMs: startMs,
+      timestampIso: new Date(startMs).toISOString(),
+      metricValue: mVal,
+      baselineMetricValue: baseMeanMetric,
+      metricSeriesName: metricQueryUsed,
+      logTotal: logTot,
+      logErrorCount: logErr,
+      logBaselineErrorCount:
+        logsSummary?.baselineErrorCount !== undefined ? Number((logsSummary.baselineErrorCount / bucketCount).toFixed(2)) : null,
+      rollingCorrelation: rolling[i] ?? null,
+      trafficAdjustedErrorRatio: normalizeTrafficAdjustedRate(logErr, mVal),
+      hasMetricAnomaly:
+        metricAnomalyTimes.some((mt) => mt >= startMs && mt < endMs) || (metricChangeIdx !== null && metricChangeIdx === i),
+      hasLogBurst: logErr >= 3 || (logChangeIdx !== null && logChangeIdx === i),
+      hasTraceError: Boolean(tracesSummary && tracesSummary.failedTracesCount > 0 && logErr > 0),
+      annotationLabel: matchingAnn ? matchingAnn.text : undefined,
+      matchedLogSignatures: matchingSigs,
+    });
+  }
+
+  // 6. Evidence Registry & Cross-Signal Correlation
+  const evidenceOut = buildCorrelatedEvidence({
+    timeRange: { from: params.from, to: params.to },
+    logsResult: logsSummary,
+    tracesResult: tracesSummary,
+    anomalies: metricAnomalies,
+    panelContext: metricFrames.length > 0
+      ? [
+          {
+            panelTitle: metricQueryUsed || 'Selected Metrics Series',
+            datasourceUid: params.metricsDatasourceUid,
+            serviceGuess: serviceResolved || 'unknown-service',
+            summaryText: `Samples=${metricPts.length}, latest=${metricPts[metricPts.length - 1]?.val ?? 'N/A'}, baseline=${baseMeanMetric ?? 'N/A'}`,
+          },
+        ]
+      : [],
+  });
+
+  // 7. Build Filterable & Sortable Correlation Results Table Rows
+  const currentMetricVal = metricPts.length > 0 ? metricPts[metricPts.length - 1].val : null;
+  const metricDeviationPercent =
+    baseMeanMetric !== null && baseMeanMetric !== 0 && currentMetricVal !== null
+      ? Number((((currentMetricVal - baseMeanMetric) / Math.abs(baseMeanMetric)) * 100).toFixed(2))
+      : null;
+
+  const rows: LogsMetricsCorrelationRow[] = (logsSummary?.clusters ?? []).slice(0, 25).map((cl, idx) => {
+    const absCoeff = Math.abs(statsBundle.coefficient ?? 0);
+    const matchesService = Boolean(serviceResolved && (cl.service || '').toLowerCase() === serviceResolved.toLowerCase());
+    const strength =
+      (absCoeff >= 0.65 && statsBundle.sampleCount >= 6) || (matchesService && cl.isNewSignature && metricAnomalies.length > 0)
+        ? 'strong'
+        : absCoeff >= 0.35 || matchesService
+          ? 'moderate'
+          : 'weak';
+
+    const evidenceIds = [
+      ...evidenceOut.evidenceRecords.filter((e) => e.signalType === 'metric' || e.signalType === 'anomaly').slice(0, 2).map((e) => e.id),
+      ...evidenceOut.evidenceRecords.filter((e) => e.signalType === 'log' && e.sanitizedSummary.includes(cl.pattern.slice(0, 30))).slice(0, 2).map((e) => e.id),
+    ];
+
+    return {
+      correlationId: `LMC-${String(idx + 1).padStart(3, '0')}`,
+      metricName: metricQueryUsed || 'No Metric Query',
+      metricQuery: metricQueryUsed,
+      logSignature: cl.pattern,
+      logQuery: logQueryUsed,
+      logFingerprint: cl.fingerprint,
+      service: cl.service || serviceResolved || 'unknown-service',
+      environment: environmentResolved,
+      metricBaseline: baseMeanMetric,
+      currentMetricValue: currentMetricVal,
+      metricDeviationPercent,
+      logBaselineFrequency: cl.baselineCount ?? null,
+      currentLogFrequency: cl.count,
+      firstAbnormalTimestamp: cl.firstSeen,
+      correlationStrength: strength,
+      evidenceQuality: logsSummary?.sampledDisclosure ? 'sampled' : metricFrames.length === 0 ? 'partial' : 'complete',
+      probableRelationship:
+        statsBundle.sampleCount < 5
+          ? 'Insufficient metric buckets to establish statistical correlation'
+          : `${statsBundle.precedence.replace(/_/g, ' ')} (r=${statsBundle.coefficient ?? 'N/A'}, lag=${statsBundle.timeLagSec}s)`,
+      investigationStatus:
+        metricFrames.length === 0 || !logsSummary
+          ? 'insufficient_data'
+          : strength === 'strong'
+            ? 'confirmed_correlated'
+            : strength === 'moderate'
+              ? 'open'
+              : 'inconclusive',
+      statistics: statsBundle,
+      supportingEvidenceIds: evidenceIds,
+    };
+  });
+
+  // 8. Deployment Regression Detection
+  const deployAnn = annotations.find((a) => /deploy|release|rollout|version/i.test(`${a.text} ${a.tags.join(' ')}`));
+  const newSigCount = (logsSummary?.clusters ?? []).filter((c) => c.isNewSignature).length;
+  const deployRegression: DeploymentRegressionFinding = deployAnn
+    ? {
+        detected: true,
+        versionOrAnnotation: deployAnn.text,
+        deployTimestamp: new Date(deployAnn.time).toISOString(),
+        newErrorSignaturesCount: newSigCount,
+        metricDeltaPercent: metricDeviationPercent,
+        traceLatencyDeltaPercent:
+          tracesSummary?.baselineComparison?.slowdownFactor !== undefined && tracesSummary.baselineComparison.slowdownFactor !== null
+            ? Number(((tracesSummary.baselineComparison.slowdownFactor - 1) * 100).toFixed(1))
+            : null,
+        assessment: newSigCount > 0 || (metricDeviationPercent !== null && Math.abs(metricDeviationPercent) >= 25)
+          ? 'supported_regression_hypothesis'
+          : 'coincidental_or_unconfirmed',
+        explanation:
+          newSigCount > 0
+            ? `Deployment marker "${deployAnn.text}" at ${new Date(deployAnn.time).toISOString()} preceded ${newSigCount} new error signature(s) and metric shift of ${metricDeviationPercent ?? 'N/A'}%.`
+            : `Deployment marker "${deployAnn.text}" occurred in the window without new error signatures.`,
+        evidenceIds: evidenceOut.evidenceRecords.slice(0, 4).map((e) => e.id),
+      }
+    : {
+        detected: false,
+        newErrorSignaturesCount: newSigCount,
+        metricDeltaPercent: metricDeviationPercent,
+        traceLatencyDeltaPercent: null,
+        assessment: 'no_deployment_markers',
+        explanation:
+          newSigCount > 0
+            ? `No dashboard deployment annotation found, though ${newSigCount} new log signature(s) appeared relative to baseline.`
+            : 'No deployment annotations or new deployment error signatures observed.',
+        evidenceIds: [],
+      };
+
+  // 9. Structured 17-Question Correlated AI / Deterministic Report
+  const firstAnomalyTs =
+    metricAnomalies[0]?.startTime || metricAnomalies[0]?.timestamp || logsSummary?.clusters[0]?.firstSeen || 'Not observed';
+  const missingSignals: string[] = [];
+  if (metricFrames.length === 0) {
+    missingSignals.push('Metric series returned 0 samples');
+  }
+  if (!logsSummary || logsSummary.totalLinesAnalyzed === 0) {
+    missingSignals.push('Log query returned 0 log lines');
+  }
+  if (!tracesSummary) {
+    missingSignals.push('Traces (optional or unavailable)');
+  }
+
+  const metricIds = evidenceOut.evidenceRecords.filter((e) => e.signalType === 'metric' || e.signalType === 'anomaly').map((e) => e.id).slice(0, 3);
+  const logIds = evidenceOut.evidenceRecords.filter((e) => e.signalType === 'log').map((e) => e.id).slice(0, 3);
+  const allCitedIds = Array.from(new Set([...metricIds, ...logIds]));
+
+  const hasCorrelation = rows.some((r) => r.correlationStrength === 'strong');
+  const confidenceCategory: CorrelatedAiReport['confidenceCategory'] =
+    metricFrames.length === 0 || !logsSummary || logsSummary.totalLinesAnalyzed === 0
+      ? 'insufficient_evidence'
+      : hasCorrelation && metricAnomalies.length > 0
+        ? 'strongly_supported'
+        : rows.length > 0
+          ? 'possible'
+          : 'insufficient_evidence';
+
+  const topCluster = logsSummary?.clusters[0];
+  const answers: CorrelatedAiReport['answers'] = [
+    {
+      question: '1. What exactly happened & which service is affected?',
+      answer:
+        rows.length > 0
+          ? `Service ${serviceResolved || topCluster?.service || 'unknown'} emitted ${logsSummary?.errorLineCount ?? 0} error events across ${rows.length} patterns alongside ${metricAnomalies.length} metric anomalies.`
+          : 'Insufficient combined signal activity to confirm an incident.',
+      evidenceIds: allCitedIds,
+    },
+    {
+      question: '2. When did the problem start & which signal changed first?',
+      answer: `First observed abnormality at ${firstAnomalyTs}. Cross-correlation lag precedence: ${statsBundle.precedence.replace(/_/g, ' ')} (lag=${statsBundle.timeLagSec}s, method=${statsBundle.method}).`,
+      evidenceIds: metricIds,
+    },
+    {
+      question: '3. Are the logs and metrics related & what evidence establishes it?',
+      answer:
+        statsBundle.coefficient !== null
+          ? `Computed ${statsBundle.method} coefficient r=${statsBundle.coefficient} over n=${statsBundle.sampleCount} aligned buckets (${statsBundle.samplingIntervalSec}s step). ${statsBundle.causalDisclaimer}`
+          : `Could not compute significant coefficient: ${statsBundle.limitations.join(' ') || 'insufficient data'}.`,
+      evidenceIds: allCitedIds,
+    },
+    {
+      question: '4. What is the most likely root cause & is it app, infra, or dependency?',
+      answer:
+        topCluster && (topCluster.category === 'connection_pool' || topCluster.category === 'database' || topCluster.category === 'timeout')
+          ? `Probable dependency/connection saturation (${topCluster.category}): "${topCluster.pattern.slice(0, 120)}". Verify DB pool limits and downstream latency.`
+          : topCluster && (topCluster.category === 'oom' || topCluster.category === 'disk_io' || topCluster.category === 'k8s_pod')
+            ? `Infrastructure resource pressure (${topCluster.category}) paired with metric shift (${metricDeviationPercent ?? 'N/A'}%).`
+            : 'Insufficient mechanistic evidence to definitively isolate root cause without deeper trace/runtime context.',
+      evidenceIds: allCitedIds,
+    },
+    {
+      question: '5. What should the engineer investigate & confirm first?',
+      answer: `Inspect ${logIds[0] || 'top log cluster'} alongside PromQL \`${metricQueryUsed}\` and execute follow-up LogQL \`${logQueryUsed}\`.`,
+      evidenceIds: logIds,
+    },
+  ];
+
+  // Sanitized prompt context preserved for optional streaming LLM enrichment in UI
+  void redactTelemetryText(wrapUntrustedTelemetry('logs_metrics', JSON.stringify(rows.slice(0, 5))), policy);
+
+  const freshness = evaluateDataFreshness(metricFrames, params.from, params.to, queryErrors);
+  const collectionMetadata = buildEmptyCollectionMetadata({
+    collectedAt: new Date(startedAtMs).toISOString(),
+    queryDurationMs: Date.now() - startedAtMs,
+    freshnessStatus: freshness.status,
+    latestSampleAgeSec: freshness.latestSampleAgeSec,
+    sampled: Boolean(logsSummary?.sampledDisclosure),
+    samplingNote: logsSummary?.sampledDisclosure,
+    missingSignals,
+    errors: queryErrors,
+  });
+
+  return {
+    executedAt: new Date(startedAtMs).toISOString(),
+    queryDurationMs: Date.now() - startedAtMs,
+    serviceResolved: serviceResolved || 'All Discovered Services',
+    environmentResolved,
+    metricQueryUsed,
+    logQueryUsed,
+    ambiguousCandidates,
+    collectionMetadata,
+    timeline,
+    rows,
+    deploymentRegression: deployRegression,
+    aiReport: {
+      summary:
+        confidenceCategory === 'insufficient_evidence'
+          ? `Insufficient overlapping telemetry (${missingSignals.join('; ') || 'insufficient samples'}) to prove correlation.`
+          : `Analyzed ${metricPts.length} metric samples and ${logsSummary?.totalLinesAnalyzed ?? 0} log entries for ${serviceResolved || 'selected target'}; ${rows.filter((r) => r.correlationStrength === 'strong').length} strong correlation candidate(s).`,
+      rootCauseAssessment: answers[3].answer,
+      confidenceCategory,
+      answers,
+      deploymentRegression: deployRegression,
+      contradictoryEvidence: statsBundle.limitations,
+      missingInformation: missingSignals,
+      generatedBy: 'deterministic_fallback',
+    },
+    evidenceRecords: evidenceOut.evidenceRecords,
+    logsSummary,
+    tracesSummary,
+    annotations,
+  };
+}

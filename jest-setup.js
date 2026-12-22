@@ -15,14 +15,18 @@ if (typeof global.TransformStream === 'undefined') {
 }
 
 // React 19 scheduler allocates a long-lived MessageChannel in jsdom when setImmediate is absent;
-// unref its ports so Jest workers exit cleanly once tests finish.
-if (typeof global.MessageChannel !== 'undefined') {
-  const NativeMessageChannel = global.MessageChannel;
-  global.MessageChannel = class UnrefedMessageChannel extends NativeMessageChannel {
-    constructor() {
-      super();
-      (this.port1 as unknown as { unref?: () => void }).unref?.();
-      (this.port2 as unknown as { unref?: () => void }).unref?.();
+// provide an unref-backed setImmediate polyfill so Jest workers exit cleanly without open handles.
+if (typeof global.setImmediate === 'undefined') {
+  global.setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+    const timer = setTimeout(fn, 0, ...args);
+    if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') {
+      (timer as unknown as { unref: () => void }).unref();
     }
-  } as typeof MessageChannel;
+    return timer as unknown as NodeJS.Immediate;
+  }) as unknown as typeof setImmediate;
+}
+if (typeof global.clearImmediate === 'undefined') {
+  global.clearImmediate = ((id: NodeJS.Immediate) => {
+    clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+  }) as typeof clearImmediate;
 }

@@ -12,7 +12,12 @@ export enum ROUTES {
   Metrics = 'metrics',
   Logs = 'logs',
   Traces = 'traces',
+  LogsMetricsCorrelation = 'logs-metrics-correlation',
+  MultiSignalCorrelation = 'multi-signal-correlation',
   Anomalies = 'anomalies',
+  DependencyMap = 'dependency-map',
+  LiveMonitor = 'live-monitor',
+  Predictive = 'predictive',
   Reports = 'reports',
 }
 

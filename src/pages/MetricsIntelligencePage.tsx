@@ -8,14 +8,26 @@ import {
   InlineField,
   InlineFieldRow,
   Input,
+  LinkButton,
   Spinner,
   Stack,
   useStyles2,
 } from '@grafana/ui';
-import { runAdhocMetricQuery, runMetricsIntelligence } from '../features/metrics-analysis/metricsIntelligence';
+import { PLUGIN_BASE_URL, ROUTES } from '../constants';
+import {
+  evaluateGoldenSignalsAndSlo,
+  runAdhocMetricQuery,
+  runMetricsIntelligence,
+} from '../features/metrics-analysis/metricsIntelligence';
 import { listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { AppPluginSettings, DatasourceHealthItem, MetricsAnalysisResult, PanelNumericSeriesStat } from '../types';
+import {
+  AppPluginSettings,
+  DatasourceHealthItem,
+  GoldenSignalsSummary,
+  MetricsAnalysisResult,
+  PanelNumericSeriesStat,
+} from '../types';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 const METRIC_DS_TYPES = ['prometheus', 'mimir', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
@@ -38,6 +50,8 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
   const [runningAdhoc, setRunningAdhoc] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<MetricsAnalysisResult | null>(null);
+  const [goldenSignals, setGoldenSignals] = useState<GoldenSignalsSummary | null>(null);
+  const [sloTarget, setSloTarget] = useState('99.9');
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
 
   useEffect(() => {
@@ -58,8 +72,16 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
     setRunning(true);
     setError(null);
     try {
-      const res = await runMetricsIntelligence(ds.uid, ds.name, ds.type, fromRange, toRange);
+      const [res, gs] = await Promise.all([
+        runMetricsIntelligence(ds.uid, ds.name, ds.type, fromRange, toRange),
+        evaluateGoldenSignalsAndSlo(ds.uid, ds.type, {
+          from: fromRange,
+          to: toRange,
+          sloTargetPercent: Number(sloTarget) || 99.9,
+        }),
+      ]);
       setResult(res);
+      setGoldenSignals(gs);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Metrics intelligence scan failed.');
     } finally {
@@ -126,9 +148,21 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
                 setToRange(t);
               }}
             />
+            <InlineField label="SLO Target (%)">
+              <Input width={10} value={sloTarget} onChange={(e) => setSloTarget(e.currentTarget.value)} />
+            </InlineField>
             <Button icon="chart-line" onClick={() => void analyzeMetrics()} disabled={!selectedUid || running}>
               {running ? 'Discovering & Checking...' : 'Discover & Analyze Metrics'}
             </Button>
+            {selectedUid && (
+              <LinkButton
+                icon="link"
+                variant="secondary"
+                href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsProm=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+              >
+                Correlate with Logs
+              </LinkButton>
+            )}
           </InlineFieldRow>
 
           <InlineFieldRow>
@@ -155,6 +189,47 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
           <Alert title="Metrics Analysis Error" severity="error">
             {error}
           </Alert>
+        )}
+
+        {goldenSignals && (
+          <div className={s.card} data-testid="golden-signals-view">
+            <div className={s.cardHeader}>
+              <div>
+                <h4 style={{ margin: 0 }}>Four Golden Signals & SLO Error Budget</h4>
+                <span className={s.muted}>{goldenSignals.explanation}</span>
+              </div>
+              <Stack direction="row" gap={1}>
+                <Badge
+                  text={`Health: ${goldenSignals.status}`}
+                  color={goldenSignals.status === 'critical' ? 'red' : goldenSignals.status === 'degraded' ? 'orange' : goldenSignals.status === 'healthy' ? 'green' : 'purple'}
+                />
+                <Badge
+                  text={`Burn Rate: ${goldenSignals.burnRateStatus.replace(/_/g, ' ')}`}
+                  color={goldenSignals.burnRateStatus === 'fast_burn' ? 'red' : goldenSignals.burnRateStatus === 'slow_burn' ? 'orange' : 'blue'}
+                />
+              </Stack>
+            </div>
+            <div className={s.grid4}>
+              <div className={s.statCard}>
+                <span className={s.muted}>Latency (P95)</span>
+                <span className={s.statValue}>{goldenSignals.latencyP95Ms !== null ? `${goldenSignals.latencyP95Ms.toFixed(1)} ms` : 'Unavailable'}</span>
+              </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Traffic (RPS)</span>
+                <span className={s.statValue}>{goldenSignals.trafficRps !== null ? goldenSignals.trafficRps.toFixed(2) : 'Unavailable'}</span>
+              </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Error Rate (5xx)</span>
+                <span className={s.statValue}>{goldenSignals.errorRatePercent !== null ? `${goldenSignals.errorRatePercent.toFixed(2)}%` : 'Unavailable'}</span>
+              </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Error Budget Remaining</span>
+                <span className={s.statValue}>
+                  {goldenSignals.errorBudgetRemainingPercent !== null ? `${goldenSignals.errorBudgetRemainingPercent}%` : 'Unavailable'}
+                </span>
+              </div>
+            </div>
+          </div>
         )}
 
         {customSeries && (

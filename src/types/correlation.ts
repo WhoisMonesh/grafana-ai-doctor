@@ -181,3 +181,157 @@ export interface ValidatedAiRcaResponse {
   long_term_actions: RemediationAction[];
   validation_steps: VerificationStep[];
 }
+
+export type CorrelationAlgorithmName =
+  | 'pearson'
+  | 'spearman'
+  | 'cross_correlation_lag'
+  | 'event_coincidence'
+  | 'change_point_alignment'
+  | 'rolling_correlation'
+  | 'service_identity';
+
+export type SignalPrecedence =
+  | 'metrics_preceded_logs'
+  | 'logs_preceded_metrics'
+  | 'simultaneous'
+  | 'insufficient_samples';
+
+export interface StatisticalCorrelationMetric {
+  method: CorrelationAlgorithmName;
+  sampleCount: number;
+  samplingIntervalSec: number;
+  timeLagSec: number;
+  precedence: SignalPrecedence;
+  coefficient: number | null; // Pearson / Spearman / Cross-corr peak
+  coincidenceScore?: number | null;
+  missingDataPercent: number;
+  limitations: string[];
+  causalDisclaimer: string;
+}
+
+export interface SynchronizedBucketPoint {
+  timestampMs: number;
+  timestampIso: string;
+  metricValue: number | null;
+  baselineMetricValue: number | null;
+  metricSeriesName?: string;
+  logTotal: number;
+  logErrorCount: number;
+  logBaselineErrorCount: number | null;
+  rollingCorrelation: number | null;
+  trafficAdjustedErrorRatio: number | null;
+  hasMetricAnomaly: boolean;
+  hasLogBurst: boolean;
+  hasTraceError: boolean;
+  annotationLabel?: string;
+  matchedLogSignatures: string[];
+}
+
+export interface LogsMetricsCorrelationRow {
+  correlationId: string;
+  metricName: string;
+  metricQuery: string;
+  logSignature: string;
+  logQuery: string;
+  logFingerprint: string;
+  service: string;
+  environment: string;
+  metricBaseline: number | null;
+  currentMetricValue: number | null;
+  metricDeviationPercent: number | null;
+  logBaselineFrequency: number | null;
+  currentLogFrequency: number;
+  firstAbnormalTimestamp: string;
+  correlationStrength: CorrelationStrength;
+  evidenceQuality: DataQualityState;
+  probableRelationship: string;
+  investigationStatus: 'open' | 'confirmed_correlated' | 'inconclusive' | 'insufficient_data';
+  statistics: StatisticalCorrelationMetric;
+  supportingEvidenceIds: string[];
+}
+
+export interface DeploymentRegressionFinding {
+  detected: boolean;
+  versionOrAnnotation?: string;
+  deployTimestamp?: string;
+  newErrorSignaturesCount: number;
+  metricDeltaPercent: number | null;
+  traceLatencyDeltaPercent: number | null;
+  assessment: 'supported_regression_hypothesis' | 'coincidental_or_unconfirmed' | 'no_deployment_markers';
+  explanation: string;
+  evidenceIds: string[];
+}
+
+export interface CorrelatedAiReport {
+  summary: string;
+  rootCauseAssessment: string;
+  confidenceCategory: 'confirmed' | 'strongly_supported' | 'possible' | 'insufficient_evidence' | 'rejected';
+  answers: Array<{ question: string; answer: string; evidenceIds: string[] }>;
+  deploymentRegression?: DeploymentRegressionFinding;
+  contradictoryEvidence: string[];
+  missingInformation: string[];
+  generatedBy: 'llm' | 'deterministic_fallback';
+}
+
+export interface CorrelatedIncidentGroup {
+  incidentId: string;
+  title: string;
+  service: string;
+  environment: string;
+  severity: SeverityLevel;
+  status: 'active' | 'investigating' | 'resolved';
+  firstSeen: string;
+  lastSeen: string;
+  recurrenceCount: number;
+  evidenceIds: string[];
+  metricSignals: string[];
+  logSignatures: string[];
+  traceIds: string[];
+  correlationStrength: CorrelationStrength;
+  summary: string;
+}
+
+export interface PredictiveForecastResult {
+  id: string;
+  metricName: string;
+  service: string;
+  category:
+    | 'memory_exhaustion'
+    | 'disk_exhaustion'
+    | 'queue_backlog'
+    | 'connection_pool_saturation'
+    | 'latency_trend'
+    | 'error_rate_trend'
+    | 'capacity_risk';
+  currentValue: number;
+  slopePerHour: number;
+  rSquared: number;
+  horizonMinutes: number;
+  predictedValueAtHorizon: number;
+  predictionIntervalLow: number;
+  predictionIntervalHigh: number;
+  estimatedThresholdBreachHours: number | null;
+  thresholdTarget?: number;
+  unit?: string;
+  dataQuality: 'reliable' | 'low_confidence' | 'suppressed_insufficient_history';
+  assumptions: string[];
+  explanation: string;
+  suppressedReason?: string;
+}
+
+export interface GoldenSignalsSummary {
+  service: string;
+  datasourceUid: string;
+  latencyP95Ms: number | null;
+  trafficRps: number | null;
+  errorRatePercent: number | null;
+  saturationPercent: number | null;
+  sloTargetPercent: number;
+  errorBudgetRemainingPercent: number | null;
+  burnRate: number | null;
+  burnRateStatus: 'healthy' | 'slow_burn' | 'fast_burn' | 'unavailable';
+  status: 'healthy' | 'degraded' | 'critical' | 'insufficient_data';
+  discoveredQueries: Array<{ signal: 'latency' | 'traffic' | 'errors' | 'saturation'; query: string }>;
+  explanation: string;
+}
