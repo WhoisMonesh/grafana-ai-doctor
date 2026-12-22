@@ -13,6 +13,8 @@ import {
   Stack,
   useStyles2,
 } from '@grafana/ui';
+import { discoverPrometheusMetrics } from '../features/metrics-analysis/metricsIntelligence';
+import { discoverLokiLabels, discoverLokiLabelValues } from '../features/logs-analysis/logsIntelligence';
 import {
   discoverServicesAcrossSources,
   LogsMetricsCorrelationResult,
@@ -28,6 +30,7 @@ import {
   CorrelationAlgorithmName,
   DashboardSummaryItem,
   DatasourceHealthItem,
+  DiscoveredMetricSummary,
   InvestigationReport,
   LogsMetricsCorrelationRow,
   PanelSnapshot,
@@ -40,8 +43,8 @@ import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SynchronizedTimelineView } from '../components/SynchronizedTimelineView';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
-const METRIC_TYPES = ['prometheus', 'mimir', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
-const LOG_TYPES = ['loki', 'elasticsearch', 'opensearch'];
+const METRIC_TYPES = ['prometheus', 'mimir', 'victoriametrics', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
+const LOG_TYPES = ['loki', 'elasticsearch', 'opensearch', 'splunk'];
 const TRACE_TYPES = ['tempo', 'jaeger'];
 
 interface LogsMetricsCorrelationPageProps {
@@ -73,6 +76,12 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
   const [environment, setEnvironment] = useState('');
   const [namespace, setNamespace] = useState('');
   const [pod, setPod] = useState('');
+  const [discoveredMetrics, setDiscoveredMetrics] = useState<DiscoveredMetricSummary[]>([]);
+  const [selectedMetricName, setSelectedMetricName] = useState('');
+  const [logLabels, setLogLabels] = useState<string[]>([]);
+  const [selectedLogLabel, setSelectedLogLabel] = useState('');
+  const [logLabelValues, setLogLabelValues] = useState<string[]>([]);
+  const [selectedLogLabelValue, setSelectedLogLabelValue] = useState('');
   const [discoveredServices, setDiscoveredServices] = useState<string[]>([]);
 
   const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
@@ -102,8 +111,14 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     void Promise.all([listDatasourcesWithHealth(false), listDashboards('', 60)]).then(([dsList, dashList]) => {
       setDatasources(dsList);
       setDashboards(dashList);
-      const mList = dsList.filter((d) => METRIC_TYPES.some((t) => d.type.toLowerCase().includes(t)));
-      const lList = dsList.filter((d) => LOG_TYPES.some((t) => d.type.toLowerCase().includes(t)));
+      const mList = dsList.filter((d) => {
+        const lt = d.type.toLowerCase();
+        return METRIC_TYPES.some((t) => lt.includes(t)) && !LOG_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
+      });
+      const lList = dsList.filter((d) => {
+        const lt = d.type.toLowerCase();
+        return LOG_TYPES.some((t) => lt.includes(t)) && !METRIC_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
+      });
       const tList = dsList.filter((d) => TRACE_TYPES.some((t) => d.type.toLowerCase().includes(t)));
 
       if (pProm) {
@@ -148,10 +163,39 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
       return;
     }
     let active = true;
+    const mDs = datasources.find((d) => d.uid === metricsUid);
+    const lDs = datasources.find((d) => d.uid === logsUid);
+
+    if (mDs && /prometheus|mimir|victoriametrics/i.test(mDs.type)) {
+      void discoverPrometheusMetrics(mDs.uid, fromRange, toRange).then((metrics) => {
+        if (!active) {
+          return;
+        }
+        setDiscoveredMetrics(metrics);
+        if (metrics.length > 0) {
+          setSelectedMetricName((prev) => (prev && metrics.some((m) => m.name === prev) ? prev : metrics[0].name));
+        }
+      });
+    }
+
+    if (lDs && lDs.type.toLowerCase().includes('loki')) {
+      void discoverLokiLabels(lDs.uid, fromRange, toRange).then((labels) => {
+        if (!active) {
+          return;
+        }
+        setLogLabels(labels);
+        const preferred = ['service_name', 'service', 'app', 'namespace', 'job', 'container'].find((l) => labels.includes(l)) || labels[0] || '';
+        setSelectedLogLabel((prev) => (prev && labels.includes(prev) ? prev : preferred));
+      });
+    }
+
     void discoverServicesAcrossSources(metricsUid, logsUid, fromRange, toRange)
       .then((ctx) => {
         if (active) {
           setDiscoveredServices(ctx.services);
+          if (ctx.discoveredMetrics.length > 0) {
+            setDiscoveredMetrics(ctx.discoveredMetrics);
+          }
         }
       })
       .catch(() => {
@@ -160,7 +204,23 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     return () => {
       active = false;
     };
-  }, [metricsUid, logsUid, fromRange, toRange]);
+  }, [datasources, fromRange, logsUid, metricsUid, toRange]);
+
+  useEffect(() => {
+    if (!logsUid || !selectedLogLabel) {
+      return;
+    }
+    let active = true;
+    void discoverLokiLabelValues(logsUid, selectedLogLabel, fromRange, toRange).then((vals) => {
+      if (active) {
+        setLogLabelValues(vals);
+        setSelectedLogLabelValue((prev) => (prev && vals.includes(prev) ? prev : ''));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fromRange, logsUid, selectedLogLabel, toRange]);
 
   const runAnalysis = useCallback(async () => {
     const mDs = datasources.find((d) => d.uid === metricsUid);
@@ -192,6 +252,9 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
         tracesDatasourceType: tDs?.type,
         dashboardUid: dashboardUid || undefined,
         panelId: panelId !== 'all' && !Number.isNaN(Number(panelId)) ? Number(panelId) : undefined,
+        selectedMetricName: selectedMetricName || undefined,
+        logLabelName: selectedLogLabel || undefined,
+        logLabelValue: selectedLogLabelValue || undefined,
         service,
         environment,
         namespace,
@@ -293,6 +356,9 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     panelId,
     pod,
     redactionPolicy,
+    selectedLogLabel,
+    selectedLogLabelValue,
+    selectedMetricName,
     service,
     settings,
     startStream,
@@ -362,8 +428,14 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     });
   }, [result, strengthFilter, tableSearch]);
 
-  const metricSources = datasources.filter((d) => METRIC_TYPES.some((t) => d.type.toLowerCase().includes(t)));
-  const logSources = datasources.filter((d) => LOG_TYPES.some((t) => d.type.toLowerCase().includes(t)));
+  const metricSources = datasources.filter((d) => {
+    const lt = d.type.toLowerCase();
+    return METRIC_TYPES.some((t) => lt.includes(t)) && !LOG_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
+  });
+  const logSources = datasources.filter((d) => {
+    const lt = d.type.toLowerCase();
+    return LOG_TYPES.some((t) => lt.includes(t)) && !METRIC_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
+  });
   const traceSources = datasources.filter((d) => TRACE_TYPES.some((t) => d.type.toLowerCase().includes(t)));
 
   return (
@@ -400,8 +472,12 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
                 width={26}
                 options={metricSources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
                 value={metricsUid || null}
-                onChange={(opt) => setMetricsUid(opt?.value || '')}
-                placeholder="Select metrics source"
+                onChange={(opt) => {
+                  setMetricsUid(opt?.value || '');
+                  setDiscoveredMetrics([]);
+                  setSelectedMetricName('');
+                }}
+                placeholder="No metric data source found"
               />
             </InlineField>
             <InlineField label="Logs Data Source">
@@ -409,8 +485,14 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
                 width={26}
                 options={logSources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
                 value={logsUid || null}
-                onChange={(opt) => setLogsUid(opt?.value || '')}
-                placeholder="Select logs source"
+                onChange={(opt) => {
+                  setLogsUid(opt?.value || '');
+                  setLogLabels([]);
+                  setLogLabelValues([]);
+                  setSelectedLogLabel('');
+                  setSelectedLogLabelValue('');
+                }}
+                placeholder="No logs data source found"
               />
             </InlineField>
             {traceSources.length > 0 && (
@@ -431,6 +513,52 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
                 setToRange(t);
               }}
             />
+          </InlineFieldRow>
+
+          <InlineFieldRow>
+            <InlineField label={`Metric Series (${discoveredMetrics.length})`}>
+              <Combobox
+                width={32}
+                options={[
+                  { label: 'Auto-discover best metric for service', value: '' },
+                  ...discoveredMetrics.slice(0, 150).map((m) => ({ label: `${m.name} (${m.category})`, value: m.name })),
+                ]}
+                value={selectedMetricName}
+                onChange={(opt) => setSelectedMetricName(opt?.value || '')}
+                placeholder="Select discovered metric"
+              />
+            </InlineField>
+            <InlineField label={`Log Stream Label (${logLabels.length})`}>
+              <Combobox
+                width={18}
+                options={[
+                  { label: 'Auto', value: '' },
+                  ...logLabels.map((l) => ({ label: l, value: l })),
+                ]}
+                value={selectedLogLabel}
+                onChange={(opt) => setSelectedLogLabel(opt?.value || '')}
+                placeholder="Label"
+              />
+            </InlineField>
+            {logLabelValues.length > 0 && (
+              <InlineField label="Log Label Value">
+                <Combobox
+                  width={22}
+                  options={[
+                    { label: 'All values', value: '' },
+                    ...logLabelValues.map((v) => ({ label: v, value: v })),
+                  ]}
+                  value={selectedLogLabelValue}
+                  onChange={(opt) => {
+                    const val = opt?.value || '';
+                    setSelectedLogLabelValue(val);
+                    if (val && !service) {
+                      setService(val);
+                    }
+                  }}
+                />
+              </InlineField>
+            )}
           </InlineFieldRow>
 
           <InlineFieldRow>

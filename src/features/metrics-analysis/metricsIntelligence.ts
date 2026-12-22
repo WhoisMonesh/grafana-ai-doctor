@@ -5,14 +5,60 @@ import {
   MetricsAnalysisResult,
   PanelNumericSeriesStat,
 } from '../../types';
-import { executePanelQueries } from '../../services/datasource/datasourceService';
+import { executePanelQueries, resolveTimeRangeMs } from '../../services/datasource/datasourceService';
 
-export async function discoverPrometheusMetrics(datasourceUid: string): Promise<DiscoveredMetricSummary[]> {
+export async function discoverPrometheusLabels(
+  datasourceUid: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<string[]> {
   try {
-    const [namesResp, metadataResp] = await Promise.all([
-      getBackendSrv().get<{ status?: string; data?: string[] }>(
-        `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/label/__name__/values`
-      ),
+    const { fromMs, toMs } = resolveTimeRangeMs(from, to);
+    const params = new URLSearchParams({
+      start: String(Math.floor(fromMs / 1000)),
+      end: String(Math.floor(toMs / 1000)),
+    });
+    const resp = await getBackendSrv().get<{ status?: string; data?: string[] }>(
+      `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/labels?${params.toString()}`
+    );
+    const list = (resp?.data ?? []).filter((l) => l !== '__name__');
+    if (list.length > 0) {
+      return list.slice(0, 100);
+    }
+  } catch {
+    // Fallback to unbounded endpoint below
+  }
+  try {
+    const resp = await getBackendSrv().get<{ status?: string; data?: string[] }>(
+      `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/labels`
+    );
+    return (resp?.data ?? []).filter((l) => l !== '__name__').slice(0, 100);
+  } catch {
+    return [];
+  }
+}
+
+export async function discoverPrometheusMetrics(
+  datasourceUid: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<DiscoveredMetricSummary[]> {
+  if (!datasourceUid) {
+    return [];
+  }
+  try {
+    const { fromMs, toMs } = resolveTimeRangeMs(from, to);
+    const params = new URLSearchParams({
+      start: String(Math.floor(fromMs / 1000)),
+      end: String(Math.floor(toMs / 1000)),
+    });
+
+    const [boundedResp, metadataResp] = await Promise.all([
+      getBackendSrv()
+        .get<{ status?: string; data?: string[] }>(
+          `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/label/__name__/values?${params.toString()}`
+        )
+        .catch(() => null),
       getBackendSrv()
         .get<{ status?: string; data?: Record<string, Array<{ type?: string; help?: string }>> }>(
           `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/metadata`
@@ -20,19 +66,52 @@ export async function discoverPrometheusMetrics(datasourceUid: string): Promise<
         .catch(() => null),
     ]);
 
-    const names = (namesResp?.data ?? []).slice(0, 400);
-    const metadataMap = metadataResp?.data ?? {};
+    let names = boundedResp?.data ?? [];
+    if (names.length === 0) {
+      const unboundedResp = await getBackendSrv()
+        .get<{ status?: string; data?: string[] }>(
+          `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/v1/label/__name__/values`
+        )
+        .catch(() => null);
+      names = unboundedResp?.data ?? [];
+    }
 
-    return names.map((name) => {
-      const meta = metadataMap[name]?.[0];
-      return {
-        name,
-        type: meta?.type,
-        help: meta?.help,
-        labels: [],
-        category: categorizeMetricName(name),
-      };
-    });
+    const metadataMap = metadataResp?.data ?? {};
+    if (names.length === 0) {
+      names = Object.keys(metadataMap);
+    }
+
+    const priorityWeight = (cat: DiscoveredMetricSummary['category']): number => {
+      switch (cat) {
+        case 'http_rate':
+        case 'errors':
+        case 'latency':
+        case 'cpu':
+        case 'memory':
+        case 'disk':
+        case 'database':
+        case 'kubernetes':
+          return 0;
+        case 'availability':
+          return 1;
+        default:
+          return 2;
+      }
+    };
+
+    return names
+      .slice(0, 500)
+      .map((name) => {
+        const meta = metadataMap[name]?.[0];
+        return {
+          name,
+          type: meta?.type,
+          help: meta?.help,
+          labels: [],
+          category: categorizeMetricName(name),
+        };
+      })
+      .sort((a, b) => priorityWeight(a.category) - priorityWeight(b.category) || a.name.localeCompare(b.name));
   } catch {
     return [];
   }
@@ -80,8 +159,9 @@ export async function runMetricsIntelligence(
   from = 'now-1h',
   to = 'now'
 ): Promise<MetricsAnalysisResult> {
-  const isPromLike = datasourceType.includes('prometheus') || datasourceType.includes('mimir');
-  const discoveredMetrics = isPromLike ? await discoverPrometheusMetrics(datasourceUid) : [];
+  const lower = datasourceType.toLowerCase();
+  const isPromLike = lower.includes('prometheus') || lower.includes('mimir') || lower.includes('victoriametrics');
+  const discoveredMetrics = isPromLike ? await discoverPrometheusMetrics(datasourceUid, from, to) : [];
   const discoveredSet = new Set(discoveredMetrics.map((m) => m.name));
 
   const candidateQueries = buildCandidateQueriesForDatasource(datasourceType, discoveredSet);
@@ -330,8 +410,10 @@ export async function evaluateGoldenSignalsAndSlo(
   const labelMatcher = service && service !== 'all-services' ? `{service=~"${service}"}` : '';
 
   const discovered =
-    datasourceType.toLowerCase().includes('prometheus') || datasourceType.toLowerCase().includes('mimir')
-      ? await discoverPrometheusMetrics(datasourceUid)
+    datasourceType.toLowerCase().includes('prometheus') ||
+    datasourceType.toLowerCase().includes('mimir') ||
+    datasourceType.toLowerCase().includes('victoriametrics')
+      ? await discoverPrometheusMetrics(datasourceUid, from, to)
       : [];
   const names = new Set(discovered.map((m) => m.name));
 

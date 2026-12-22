@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -15,6 +15,7 @@ import {
 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import {
+  discoverPrometheusMetrics,
   evaluateGoldenSignalsAndSlo,
   runAdhocMetricQuery,
   runMetricsIntelligence,
@@ -24,13 +25,15 @@ import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
   DatasourceHealthItem,
+  DiscoveredMetricSummary,
   GoldenSignalsSummary,
   MetricsAnalysisResult,
   PanelNumericSeriesStat,
 } from '../types';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
-const METRIC_DS_TYPES = ['prometheus', 'mimir', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
+const METRIC_DS_TYPES = ['prometheus', 'mimir', 'victoriametrics', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring', 'testdata'];
+const EXCLUDED_NON_METRIC_TYPES = ['loki', 'tempo', 'jaeger', 'zipkin', 'elasticsearch', 'opensearch'];
 
 interface MetricsIntelligencePageProps {
   settings?: Partial<AppPluginSettings>;
@@ -40,6 +43,8 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
   const s = useStyles2(getDoctorSharedStyles);
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
+  const [preloadedMetrics, setPreloadedMetrics] = useState<DiscoveredMetricSummary[]>([]);
+  const [selectedMetricName, setSelectedMetricName] = useState('');
   const [fromRange, setFromRange] = useState('now-1h');
   const [toRange, setToRange] = useState('now');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -56,15 +61,67 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
 
   useEffect(() => {
     void listDatasourcesWithHealth(false).then((list) => {
-      const filtered = list.filter((d) => METRIC_DS_TYPES.some((t) => d.type.toLowerCase().includes(t)));
+      const filtered = list.filter((d) => {
+        const lower = d.type.toLowerCase();
+        return (
+          METRIC_DS_TYPES.some((t) => lower.includes(t)) &&
+          !EXCLUDED_NON_METRIC_TYPES.some((ex) => lower.includes(ex))
+        );
+      });
       setDatasources(filtered);
       if (filtered.length > 0) {
-        setSelectedUid(filtered[0].uid);
+        const preferred = filtered.find((d) => /prom|mimir/i.test(d.type)) ?? filtered[0];
+        setSelectedUid(preferred.uid);
       }
     });
   }, []);
 
-  const analyzeMetrics = async () => {
+  // Automatically discover metrics & run initial diagnostic population whenever a Metric Data Source is selected
+  useEffect(() => {
+    const ds = datasources.find((d) => d.uid === selectedUid);
+    if (!ds) {
+      return;
+    }
+    let active = true;
+    const isPromLike = /prometheus|mimir|victoriametrics/i.test(ds.type);
+    if (isPromLike) {
+      void discoverPrometheusMetrics(ds.uid, fromRange, toRange).then((metrics) => {
+        if (!active) {
+          return;
+        }
+        setPreloadedMetrics(metrics);
+        if (metrics.length > 0) {
+          setSelectedMetricName((prev) => (prev && metrics.some((m) => m.name === prev) ? prev : metrics[0].name));
+        }
+      });
+    }
+    void Promise.all([
+      runMetricsIntelligence(ds.uid, ds.name, ds.type, fromRange, toRange),
+      evaluateGoldenSignalsAndSlo(ds.uid, ds.type, {
+        from: fromRange,
+        to: toRange,
+        sloTargetPercent: Number(sloTarget) || 99.9,
+      }),
+    ])
+      .then(([res, gs]) => {
+        if (!active) {
+          return;
+        }
+        setResult(res);
+        setGoldenSignals(gs);
+        if (res.discoveredMetrics.length > 0) {
+          setPreloadedMetrics(res.discoveredMetrics);
+        }
+      })
+      .catch(() => {
+        // Non-fatal on auto-preload; manual Analyze displays explicit error banner
+      });
+    return () => {
+      active = false;
+    };
+  }, [datasources, fromRange, selectedUid, sloTarget, toRange]);
+
+  const analyzeMetrics = useCallback(async () => {
     const ds = datasources.find((d) => d.uid === selectedUid);
     if (!ds) {
       return;
@@ -82,12 +139,15 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
       ]);
       setResult(res);
       setGoldenSignals(gs);
+      if (res.discoveredMetrics.length > 0) {
+        setPreloadedMetrics(res.discoveredMetrics);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Metrics intelligence scan failed.');
     } finally {
       setRunning(false);
     }
-  };
+  }, [datasources, fromRange, selectedUid, sloTarget, toRange]);
 
   const evaluateAdhoc = async () => {
     const ds = datasources.find((d) => d.uid === selectedUid);
@@ -109,7 +169,8 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
     }
   };
 
-  const filteredMetrics = (result?.discoveredMetrics ?? []).filter((m) => {
+  const availableMetrics = result?.discoveredMetrics?.length ? result.discoveredMetrics : preloadedMetrics;
+  const filteredMetrics = availableMetrics.filter((m) => {
     if (categoryFilter !== 'all' && m.category !== categoryFilter) {
       return false;
     }
@@ -133,13 +194,36 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
           <InlineFieldRow>
             <InlineField label="Metric Data Source">
               <Combobox
-                width={32}
+                width={30}
                 options={datasources.map((d) => ({ label: `${d.name} (${d.type})`, value: d.uid }))}
                 value={selectedUid || null}
-                onChange={(opt) => setSelectedUid(opt?.value || '')}
+                onChange={(opt) => {
+                  setSelectedUid(opt?.value || '');
+                  setPreloadedMetrics([]);
+                  setSelectedMetricName('');
+                }}
                 placeholder="No compatible metric data sources found"
               />
             </InlineField>
+            {preloadedMetrics.length > 0 && (
+              <InlineField label={`Discovered Metric (${preloadedMetrics.length})`}>
+                <Combobox
+                  width={34}
+                  options={preloadedMetrics.slice(0, 150).map((m) => ({
+                    label: `${m.name} (${m.category})`,
+                    value: m.name,
+                  }))}
+                  value={selectedMetricName || null}
+                  onChange={(opt) => {
+                    const name = opt?.value || '';
+                    setSelectedMetricName(name);
+                    if (name) {
+                      setCustomQuery(name.endsWith('_total') || name.endsWith('_count') ? `rate(${name}[5m])` : name);
+                    }
+                  }}
+                />
+              </InlineField>
+            )}
             <TimeRangeSelector
               from={fromRange}
               to={toRange}

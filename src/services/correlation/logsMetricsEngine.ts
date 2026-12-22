@@ -1,6 +1,10 @@
 import { DataFrame } from '@grafana/data';
 import { getBackendSrv } from '@grafana/runtime';
 import {
+  discoverPrometheusLabels,
+  discoverPrometheusMetrics,
+} from '../../features/metrics-analysis/metricsIntelligence';
+import {
   buildLogqlFromFilters,
   discoverLokiLabels,
   discoverLokiLabelValues,
@@ -22,6 +26,7 @@ import {
   CorrelatedAiReport,
   CorrelationAlgorithmName,
   DeploymentRegressionFinding,
+  DiscoveredMetricSummary,
   EvidenceRecord,
   LogsAnalysisResult,
   LogsMetricsCorrelationRow,
@@ -42,6 +47,7 @@ export interface DiscoveredServiceContext {
   namespaces: string[];
   metricLabels: string[];
   logLabels: string[];
+  discoveredMetrics: DiscoveredMetricSummary[];
   ambiguousServicesDetected: boolean;
 }
 
@@ -57,6 +63,9 @@ export interface RunLogsMetricsCorrelationParams {
   tracesDatasourceType?: string;
   dashboardUid?: string;
   panelId?: number;
+  selectedMetricName?: string;
+  logLabelName?: string;
+  logLabelValue?: string;
   service?: string;
   environment?: string;
   cluster?: string;
@@ -126,19 +135,43 @@ export async function discoverServicesAcrossSources(
   from = 'now-1h',
   to = 'now'
 ): Promise<DiscoveredServiceContext> {
-  const [logLabels, promSvc, promJob, promEnv, promNs, lokiSvc, lokiApp, lokiEnv, lokiNs] = await Promise.all([
+  const [
+    logLabels,
+    metricLabels,
+    discoveredMetrics,
+    promSvc,
+    promSvcName,
+    promApp,
+    promJob,
+    promEnv,
+    promNs,
+    lokiSvcName,
+    lokiSvc,
+    lokiApp,
+    lokiJob,
+    lokiEnv,
+    lokiNs,
+  ] = await Promise.all([
     logsDatasourceUid ? discoverLokiLabels(logsDatasourceUid, from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabels(metricsDatasourceUid, from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusMetrics(metricsDatasourceUid, from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'app', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'job', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'env', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
     logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'service', from, to) : Promise.resolve([]),
     logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'app', from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'job', from, to) : Promise.resolve([]),
     logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'env', from, to) : Promise.resolve([]),
     logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
   ]);
 
-  const services = Array.from(new Set([...lokiSvc, ...lokiApp, ...promSvc, ...promJob].filter(Boolean))).slice(0, 50);
+  const services = Array.from(
+    new Set([...lokiSvcName, ...lokiSvc, ...lokiApp, ...lokiJob, ...promSvc, ...promSvcName, ...promApp, ...promJob].filter(Boolean))
+  ).slice(0, 60);
   const environments = Array.from(new Set([...lokiEnv, ...promEnv].filter(Boolean))).slice(0, 20);
   const namespaces = Array.from(new Set([...lokiNs, ...promNs].filter(Boolean))).slice(0, 30);
 
@@ -146,18 +179,72 @@ export async function discoverServicesAcrossSources(
     services,
     environments,
     namespaces,
-    metricLabels: ['service', 'job', 'env', 'namespace', 'pod', 'instance'],
+    metricLabels: metricLabels.length > 0 ? metricLabels : ['service', 'job', 'app', 'env', 'namespace', 'pod', 'instance'],
     logLabels,
+    discoveredMetrics,
     ambiguousServicesDetected: services.length > 1,
   };
 }
 
-function buildAutomaticPromql(service: string, filterClauses: string[]): string {
-  const selector = filterClauses.length > 0 ? `{${filterClauses.join(', ')}}` : service ? `{job=~".*${service}.*"}` : 'up';
-  if (selector === 'up') {
-    return 'sum by (job, instance) (rate(http_requests_total[5m]) or rate(node_cpu_seconds_total{mode!="idle"}[5m]) or up)';
+function buildValidPromqlForMetric(
+  metricName: string,
+  filterClauses: string[]
+): string {
+  const selector = filterClauses.length > 0 ? `{${filterClauses.join(', ')}}` : '';
+  const isCounter = /(_total|_count|_bucket|_sum|_seconds_total)$/.test(metricName);
+  if (isCounter) {
+    return `sum by (job, instance) (rate(${metricName}${selector}[5m]))`;
   }
-  return `rate(${selector}[5m]) or ${selector}`;
+  return `avg by (job, instance) (${metricName}${selector})`;
+}
+
+async function resolveAutomaticPromql(
+  datasourceUid: string,
+  selectedMetricName: string | undefined,
+  service: string,
+  namespace: string | undefined,
+  pod: string | undefined,
+  environment: string | undefined,
+  from: string,
+  to: string
+): Promise<string> {
+  const [discoveredMetrics, discoveredLabels] = await Promise.all([
+    selectedMetricName ? Promise.resolve([] as DiscoveredMetricSummary[]) : discoverPrometheusMetrics(datasourceUid, from, to),
+    discoverPrometheusLabels(datasourceUid, from, to),
+  ]);
+
+  const chosenMetric =
+    selectedMetricName?.trim() ||
+    [
+      'http_requests_total',
+      'http_server_requests_seconds_count',
+      'http_request_duration_seconds_bucket',
+      'container_cpu_usage_seconds_total',
+      'process_cpu_seconds_total',
+      'node_cpu_seconds_total',
+      'container_memory_working_set_bytes',
+      'node_filesystem_avail_bytes',
+      'up',
+    ].find((preferred) => discoveredMetrics.some((m) => m.name === preferred)) ||
+    discoveredMetrics[0]?.name ||
+    'up';
+
+  const clauses: string[] = [];
+  if (service) {
+    const svcLabel = ['service', 'service_name', 'app', 'job', 'container'].find((l) => discoveredLabels.includes(l)) || 'job';
+    clauses.push(`${svcLabel}=~".*${service.replace(/"/g, '\\"')}.*"`);
+  }
+  if (namespace && (discoveredLabels.length === 0 || discoveredLabels.includes('namespace'))) {
+    clauses.push(`namespace="${namespace.replace(/"/g, '\\"')}"`);
+  }
+  if (pod && (discoveredLabels.length === 0 || discoveredLabels.includes('pod'))) {
+    clauses.push(`pod=~"${pod.replace(/"/g, '\\"')}.*"`);
+  }
+  if (environment && (discoveredLabels.length === 0 || discoveredLabels.includes('env'))) {
+    clauses.push(`env="${environment.replace(/"/g, '\\"')}"`);
+  }
+
+  return buildValidPromqlForMetric(chosenMetric, clauses);
 }
 
 export async function runLogsMetricsCorrelation(
@@ -219,23 +306,24 @@ export async function runLogsMetricsCorrelation(
 
   if (metricFrames.length === 0 && params.metricsDatasourceUid) {
     if (!metricQueryUsed) {
-      const clauses: string[] = [];
-      if (serviceResolved) {
-        clauses.push(`service_name=~"${serviceResolved}"`);
+      const dsTypeLower = params.metricsDatasourceType.toLowerCase();
+      if (dsTypeLower.includes('prometheus') || dsTypeLower.includes('mimir') || dsTypeLower.includes('victoriametrics')) {
+        metricQueryUsed = await resolveAutomaticPromql(
+          params.metricsDatasourceUid,
+          params.selectedMetricName,
+          serviceResolved,
+          params.namespace,
+          params.pod,
+          params.environment,
+          params.from,
+          params.to
+        );
+      } else {
+        metricQueryUsed = params.selectedMetricName?.trim() || serviceResolved || 'up';
       }
-      if (params.namespace) {
-        clauses.push(`namespace="${params.namespace}"`);
-      }
-      if (params.pod) {
-        clauses.push(`pod=~"${params.pod}.*"`);
-      }
-      if (params.environment) {
-        clauses.push(`env="${params.environment}"`);
-      }
-      metricQueryUsed = clauses.length > 0 ? buildAutomaticPromql(serviceResolved, clauses) : 'up';
     }
 
-    const [mOutcome, bOutcome] = await Promise.all([
+    let [mOutcome, bOutcome] = await Promise.all([
       executePanelQueries(
         [
           {
@@ -267,6 +355,31 @@ export async function runLogsMetricsCorrelation(
         { signal: params.signal }
       ),
     ]);
+
+    // If filtered metric query returned empty on automatic mode, fall back cleanly to the unfiltered metric name so user gets telemetry instead of empty series
+    if (mOutcome.frames.length === 0 && params.mode === 'automatic' && metricQueryUsed.includes('{')) {
+      const unfilteredQuery = metricQueryUsed.replace(/\{[^}]*\}/, '');
+      const retryM = await executePanelQueries(
+        [{ refId: 'M2', datasourceUid: params.metricsDatasourceUid, datasourceType: params.metricsDatasourceType, rawExpr: unfilteredQuery }],
+        params.metricsDatasourceUid,
+        params.from,
+        params.to,
+        undefined,
+        { signal: params.signal }
+      );
+      if (retryM.frames.length > 0) {
+        mOutcome = retryM;
+        metricQueryUsed = unfilteredQuery;
+        bOutcome = await executePanelQueries(
+          [{ refId: 'MB2', datasourceUid: params.metricsDatasourceUid, datasourceType: params.metricsDatasourceType, rawExpr: unfilteredQuery }],
+          params.metricsDatasourceUid,
+          baseFrom,
+          baseTo,
+          undefined,
+          { signal: params.signal }
+        );
+      }
+    }
     metricFrames = mOutcome.frames;
     baselineMetricFrames = bOutcome.frames;
     queryErrors.push(...mOutcome.errors);
@@ -280,10 +393,14 @@ export async function runLogsMetricsCorrelation(
       const availableLabels = params.logsDatasourceType.toLowerCase().includes('loki')
         ? await discoverLokiLabels(params.logsDatasourceUid, params.from, params.to)
         : [];
-      const svcLabel = ['service_name', 'app', 'service', 'job'].find((l) => availableLabels.includes(l)) || availableLabels[0];
+      const svcLabel =
+        params.logLabelName ||
+        ['service_name', 'app', 'service', 'job'].find((l) => availableLabels.includes(l)) ||
+        availableLabels[0];
+      const lblVal = params.logLabelValue || serviceResolved || undefined;
       logQueryUsed = buildLogqlFromFilters({
-        labelName: serviceResolved && svcLabel ? svcLabel : undefined,
-        labelValue: serviceResolved || undefined,
+        labelName: lblVal && svcLabel ? svcLabel : undefined,
+        labelValue: lblVal,
         secondaryLabelName: params.namespace && availableLabels.includes('namespace') ? 'namespace' : undefined,
         secondaryLabelValue: params.namespace || undefined,
         focusPreset: 'errors',

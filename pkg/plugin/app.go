@@ -13,7 +13,7 @@ import (
 	"github.com/whoismatrix/aidoctor/pkg/plugin/diagnostics"
 )
 
-const pluginVersion = "2.1.0"
+const pluginVersion = "2.1.1"
 
 var (
 	_ backend.CallResourceHandler   = (*App)(nil)

@@ -1,4 +1,8 @@
 import { FieldType, toDataFrame } from '@grafana/data';
+import {
+  buildCandidateQueriesForDatasource,
+  categorizeMetricName,
+} from '../../features/metrics-analysis/metricsIntelligence';
 import { generatePredictiveForecasts } from '../../features/predictive/predictiveEngine';
 import { groupCorrelatedIncidents } from './incidentGrouping';
 import {
@@ -146,5 +150,16 @@ describe('Grafana AI Doctor v2.1.0 — Statistical Correlation, Predictive OLS &
     });
     expect(groups.length).toBe(2);
     expect(groups.map((g) => g.service)).toEqual(['checkout-service', 'analytics-worker']);
+  });
+
+  test('Metric discovery categorizes counters/gauges and generates valid candidate PromQL queries', () => {
+    expect(categorizeMetricName('http_requests_total')).toBe('http_rate');
+    expect(categorizeMetricName('container_memory_working_set_bytes')).toBe('memory');
+    const cands = buildCandidateQueriesForDatasource(
+      'prometheus',
+      new Set(['http_requests_total', 'container_memory_working_set_bytes', 'up'])
+    );
+    expect(cands.some((c) => c.query.includes('http_requests_total'))).toBe(true);
+    expect(cands.every((c) => !/rate\(\s*\{/.test(c.query))).toBe(true);
   });
 });

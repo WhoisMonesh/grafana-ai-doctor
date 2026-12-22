@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 (2026-12-22)
+
+- **Metrics Intelligence Auto-Population (`MetricsIntelligencePage.tsx`, `metricsIntelligence.ts`)**: Automatically discovers Prometheus/Mimir/VictoriaMetrics metric names (bounded `/label/__name__/values`, unbounded fallback, and `/metadata` keys), populates a searchable **Discovered Metric** Combobox immediately on data source selection, and auto-executes Golden Signals + diagnostic checks.
+- **Logs + Metrics Correlation Data Source & Selector Fixes (`LogsMetricsCorrelationPage.tsx`, `logsMetricsEngine.ts`)**: Strictly separated Metrics vs Logs data source filters so metric and log sources never mix across selectors, added auto-populated **Metric Series**, **Log Stream Label**, and **Log Label Value** selectors, and replaced invalid label-only `rate({...}[5m])` PromQL generation with metric-resolved PromQL (`sum by (job, instance) (rate(<metric>{<label>}[5m]))` for counters, `avg by (job, instance) (<metric>{<label>})` for gauges) with automatic unfiltered fallback.
+
 ## 2.1.0 (2026-12-22) — Advanced Correlation Intelligence
 
 ### Highlights
