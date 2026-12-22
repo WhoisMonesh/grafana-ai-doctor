@@ -1,4 +1,4 @@
-import { SeverityLevel } from './llm';
+import { ConfidenceLevel, SeverityLevel } from './llm';
 
 export interface DatasourceHealthItem {
   uid: string;
@@ -67,12 +67,26 @@ export interface LogCluster {
     | 'timeout'
     | 'auth_failure'
     | 'database'
+    | 'connection_pool'
     | 'oom'
     | 'k8s_pod'
     | 'crash'
     | 'deployment'
     | 'disk_io'
     | 'other';
+  service?: string;
+  namespace?: string;
+  podOrInstance?: string;
+  exceptionType?: string;
+  errorCode?: string;
+  httpStatus?: string;
+  baselineCount?: number | null;
+  changePercent?: number | null;
+  isNewSignature?: boolean;
+  relatedTraceIds?: string[];
+  relatedRequestIds?: string[];
+  evidenceStrength?: ConfidenceLevel;
+  recommendedSteps?: string[];
 }
 
 export interface LogsAnalysisResult {
@@ -82,6 +96,9 @@ export interface LogsAnalysisResult {
   totalLinesAnalyzed: number;
   errorLineCount: number;
   redactedItemsCount: number;
+  sampledDisclosure?: string;
+  baselineTotalLines?: number;
+  baselineErrorCount?: number;
   clusters: LogCluster[];
   timeBuckets?: Array<{
     timestamp: string;
@@ -103,12 +120,15 @@ export interface LogsAnalysisResult {
 export interface TraceSpanIssue {
   traceId: string;
   spanId: string;
+  parentSpanId?: string;
   serviceName: string;
   operationName: string;
   durationMs: number;
   statusCode: string;
   errorMessage?: string;
-  category: 'slow_span' | 'failed_span' | 'db_bottleneck' | 'external_api_delay';
+  isRetrySuspected?: boolean;
+  isOriginCandidate?: boolean;
+  category: 'slow_span' | 'failed_span' | 'db_bottleneck' | 'external_api_delay' | 'timeout_propagation' | 'retry_storm';
 }
 
 export interface TraceAnalysisResult {
@@ -118,11 +138,26 @@ export interface TraceAnalysisResult {
   failedTracesCount: number;
   p95DurationMs: number | null;
   maxDurationMs: number | null;
+  criticalPathDurationMs?: number | null;
+  rootServiceName?: string;
+  originService?: string;
+  retrySpanCount?: number;
+  timeoutPropagationDetected?: boolean;
+  clockSkewDetected?: boolean;
+  baselineComparison?: {
+    healthyTraceCount: number;
+    healthyMedianDurationMs: number | null;
+    affectedMedianDurationMs: number | null;
+    slowdownFactor: number | null;
+  };
+  traceIds?: string[];
+  diagnosticAnswers?: Array<{ question: string; answer: string }>;
   serviceDependencies: Array<{
     parent: string;
     child: string;
     callCount: number;
     errorCount: number;
+    p95Ms?: number | null;
   }>;
   serviceStats?: Array<{
     serviceName: string;
@@ -135,7 +170,7 @@ export interface TraceAnalysisResult {
   correlatedSignals: string[];
 }
 
-export type AnomalyAlgorithm = 'combined' | 'mad' | 'zscore' | 'saturation_only';
+export type AnomalyAlgorithm = 'combined' | 'mad' | 'zscore' | 'ewma' | 'quantile_iqr' | 'change_point' | 'saturation_only';
 
 export interface AnomalyDetectionConfig {
   sensitivity: 'low' | 'medium' | 'high' | 'strict';
@@ -144,6 +179,7 @@ export interface AnomalyDetectionConfig {
   minPoints: number;
   algorithm?: AnomalyAlgorithm;
   baselineRatio?: number;
+  minPersistenceSamples?: number;
 }
 
 export interface DetectedAnomaly {
@@ -153,14 +189,26 @@ export interface DetectedAnomaly {
   type:
     | 'sudden_spike'
     | 'sudden_drop'
+    | 'sustained_deviation'
     | 'baseline_deviation'
+    | 'trend_change'
     | 'error_rate_surge'
     | 'latency_regression'
     | 'resource_saturation'
     | 'missing_telemetry'
+    | 'stale_telemetry'
+    | 'flatline'
+    | 'increased_variance'
+    | 'change_point'
     | 'repeated_failure';
   severity: SeverityLevel;
   timestamp: string;
+  startTime?: string;
+  durationMs?: number;
+  detectionMethod?: string;
+  expectedRange?: string;
+  confidence?: ConfidenceLevel;
+  affectedService?: string;
   observedValue: number | null;
   baselineMean: number;
   baselineStdDev: number;

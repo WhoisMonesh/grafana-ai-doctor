@@ -9,11 +9,14 @@ export interface QueryExecutionOutcome {
   partialWarnings: string[];
   frames: DataFrame[];
   summary: PanelDataSummary;
+  queryDurationMs?: number;
+  latestSampleTimestamp?: number | null;
 }
 
 export interface ExecutePanelQueryOptions {
   maxDataPoints?: number;
   maxLines?: number;
+  signal?: AbortSignal;
 }
 
 export function resolveTimeRangeMs(from: string, to: string): { fromMs: number; toMs: number } {
@@ -158,6 +161,18 @@ export async function executePanelQueries(
   scopedVars?: Record<string, unknown>,
   options: ExecutePanelQueryOptions = {}
 ): Promise<QueryExecutionOutcome> {
+  const startedAt = Date.now();
+  if (options.signal?.aborted) {
+    return {
+      status: 'error',
+      errors: ['Query cancelled by user or newer refresh request.'],
+      partialWarnings: [],
+      frames: [],
+      summary: summarizeDataFrames([]),
+      queryDurationMs: 0,
+      latestSampleTimestamp: null,
+    };
+  }
   const activeTargets = targets.filter((t) => !t.hidden);
   const validTargets = activeTargets.filter(
     (t) =>
@@ -173,6 +188,8 @@ export async function executePanelQueries(
       partialWarnings: [],
       frames: [],
       summary: summarizeDataFrames([]),
+      queryDurationMs: Date.now() - startedAt,
+      latestSampleTimestamp: null,
     };
   }
 
@@ -273,7 +290,7 @@ export async function executePanelQueries(
   }
 
   try {
-    const response = await getBackendSrv().post<{
+    const queryPromise = getBackendSrv().post<{
       results?: Record<
         string,
         {
@@ -287,6 +304,19 @@ export async function executePanelQueries(
       to: String(toMs),
       queries: usableQueries,
     });
+
+    const response = options.signal
+      ? await Promise.race([
+          queryPromise,
+          new Promise<never>((_, reject) => {
+            if (options.signal?.aborted) {
+              reject(new Error('Query cancelled.'));
+              return;
+            }
+            options.signal?.addEventListener('abort', () => reject(new Error('Query cancelled.')), { once: true });
+          }),
+        ])
+      : await queryPromise;
 
     const frames: DataFrame[] = [];
     const targetErrors: string[] = [];
@@ -341,6 +371,7 @@ export async function executePanelQueries(
     }
 
     const summary = summarizeDataFrames(frames);
+    const latestSampleTimestamp = extractLatestTimestampFromFrames(frames);
     // If ANY data frame returned rows, the panel is producing telemetry; do NOT mark it critical query failure.
     const hasData = frames.length > 0 && (summary.totalRows > 0 || summary.frameCount > 0);
     const status: 'ok' | 'error' | 'empty' = hasData
@@ -355,6 +386,8 @@ export async function executePanelQueries(
       partialWarnings: hasData ? targetErrors : [],
       frames,
       summary,
+      queryDurationMs: Date.now() - startedAt,
+      latestSampleTimestamp,
     };
   } catch (err: unknown) {
     // Attempt native DataSourceSrv `.query()` fallback before declaring execution error
@@ -389,6 +422,8 @@ export async function executePanelQueries(
             partialWarnings: [],
             frames: nativeFrames,
             summary,
+            queryDurationMs: Date.now() - startedAt,
+            latestSampleTimestamp: extractLatestTimestampFromFrames(nativeFrames),
           };
         }
       } catch {
@@ -403,8 +438,38 @@ export async function executePanelQueries(
       partialWarnings: [],
       frames: [],
       summary: summarizeDataFrames([]),
+      queryDurationMs: Date.now() - startedAt,
+      latestSampleTimestamp: null,
     };
   }
+}
+
+export function extractLatestTimestampFromFrames(frames: DataFrame[]): number | null {
+  let latest: number | null = null;
+  for (const frame of frames) {
+    const timeField = frame.fields.find((f) => f.type === FieldType.time);
+    if (!timeField || !timeField.values || timeField.values.length === 0) {
+      continue;
+    }
+    for (let i = timeField.values.length - 1; i >= 0; i--) {
+      const v = timeField.values[i];
+      const ms =
+        typeof v === 'number'
+          ? v > 1e14
+            ? Math.floor(v / 1e6)
+            : v < 1e11
+              ? v * 1000
+              : v
+          : Date.parse(String(v));
+      if (Number.isFinite(ms) && ms > 0) {
+        if (latest === null || ms > latest) {
+          latest = ms;
+        }
+        break;
+      }
+    }
+  }
+  return latest;
 }
 
 export function formatFieldIdentity(frame: DataFrame, field: Field): {

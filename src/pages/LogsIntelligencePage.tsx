@@ -504,6 +504,7 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
                       width={18}
                       options={[
                         { label: 'All Categories', value: 'all' },
+                        { label: 'Connection Pool', value: 'connection_pool' },
                         { label: 'Disk / I/O', value: 'disk_io' },
                         { label: 'OOM', value: 'oom' },
                         { label: 'Crash', value: 'crash' },
@@ -532,12 +533,26 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
                 <p className={s.muted}>No log lines matched the selected filters in `{result.queryUsed}`.</p>
               ) : (
                 <Stack direction="column" gap={1.5}>
+                  {result.sampledDisclosure && (
+                    <Alert title="Log Sampling Disclosure" severity="info">
+                      {result.sampledDisclosure}
+                    </Alert>
+                  )}
                   {filteredClusters.map((c) => (
                     <div key={c.fingerprint} style={{ borderBottom: '1px solid rgba(128,128,128,0.2)', paddingBottom: 10 }}>
                       <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
                         <SeverityBadge severity={c.severity} />
                         <Badge text={c.category} color="blue" />
                         <Badge text={`${c.count} occurrences`} color="purple" />
+                        {c.isNewSignature && <Badge text="NEW SIGNATURE" color="red" />}
+                        {c.changePercent !== undefined && c.changePercent !== null && (
+                          <Badge
+                            text={`${c.changePercent > 0 ? '+' : ''}${c.changePercent}% vs baseline`}
+                            color={c.changePercent > 50 ? 'red' : 'orange'}
+                          />
+                        )}
+                        {c.service && <Badge text={`svc:${c.service}`} color="green" />}
+                        {c.exceptionType && <Badge text={c.exceptionType} color="orange" />}
                         <span className={s.muted}>
                           {c.firstSeen} → {c.lastSeen}
                         </span>
@@ -545,6 +560,11 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
                       <div style={{ marginTop: 6 }}>
                         <strong>Pattern:</strong> <code>{c.pattern}</code>
                       </div>
+                      {c.relatedTraceIds && c.relatedTraceIds.length > 0 && (
+                        <div className={s.muted} style={{ marginTop: 4 }}>
+                          Trace IDs: <code>{c.relatedTraceIds.join(', ')}</code>
+                        </div>
+                      )}
                       <pre className={s.codeBox}>{c.redactedExampleLine}</pre>
                     </div>
                   ))}

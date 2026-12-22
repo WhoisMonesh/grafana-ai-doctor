@@ -81,6 +81,13 @@ jobs:
           version: latest
           args: test
 
+      - name: Backend race detector
+        if: steps.check-for-backend.outputs.has-backend == 'true'
+        run: go test -race ./pkg/...
+
+      - name: Dependency audit report
+        run: npm audit --audit-level=critical || true
+
       - name: Check for E2E
         id: check-for-e2e
         run: |

@@ -1,3 +1,5 @@
+import { LabelMappingConfig } from './correlation';
+
 export type PreferredModelTier = 'base' | 'large';
 export type AnomalySensitivity = 'low' | 'medium' | 'high' | 'strict';
 
@@ -20,6 +22,8 @@ export interface AppPluginSettings {
   customRedactPatterns: string[];
   anomalySensitivity: AnomalySensitivity;
   retentionDays: number;
+  refreshIntervalSec?: number;
+  labelMappings?: Partial<LabelMappingConfig>;
 }
 
 export interface BackendHealthCapabilities {

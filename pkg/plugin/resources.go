@@ -3,9 +3,12 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/whoismatrix/aidoctor/pkg/plugin/analysis"
 	"github.com/whoismatrix/aidoctor/pkg/plugin/datasource"
@@ -14,6 +17,55 @@ import (
 )
 
 const maxRequestBodyBytes = 2 << 20 // 2 MiB cap for report/validation payloads
+
+type userRateLimiter struct {
+	mu      sync.Mutex
+	maxReq  int
+	window  time.Duration
+	buckets map[string][]time.Time
+}
+
+func newUserRateLimiter(maxReq int, window time.Duration) *userRateLimiter {
+	return &userRateLimiter{
+		maxReq:  maxReq,
+		window:  window,
+		buckets: make(map[string][]time.Time),
+	}
+}
+
+func (rl *userRateLimiter) allow(user security.UserContext) bool {
+	if rl == nil {
+		return true
+	}
+	key := fmt.Sprintf("%d:%s", user.OrgID, user.Login)
+	now := time.Now()
+	cutoff := now.Add(-rl.window)
+
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	if len(rl.buckets) > 1000 {
+		for k, times := range rl.buckets {
+			if len(times) == 0 || times[len(times)-1].Before(cutoff) {
+				delete(rl.buckets, k)
+			}
+		}
+	}
+
+	hist := rl.buckets[key]
+	pruned := hist[:0]
+	for _, ts := range hist {
+		if ts.After(cutoff) {
+			pruned = append(pruned, ts)
+		}
+	}
+	if len(pruned) >= rl.maxReq {
+		rl.buckets[key] = pruned
+		return false
+	}
+	rl.buckets[key] = append(pruned, now)
+	return true
+}
 
 func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ping", a.handlePing)
@@ -47,8 +99,13 @@ func (a *App) handleValidateQuery(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, err := security.ExtractUserContext(req.Context(), req); err != nil {
+	user, err := security.ExtractUserContext(req.Context(), req)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !a.limiter.allow(user) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 	var payload struct {
@@ -68,8 +125,13 @@ func (a *App) handleRedact(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, err := security.ExtractUserContext(req.Context(), req); err != nil {
+	user, err := security.ExtractUserContext(req.Context(), req)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !a.limiter.allow(user) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 	var payload struct {
@@ -94,6 +156,10 @@ func (a *App) handleReports(w http.ResponseWriter, req *http.Request) {
 	user, err := security.ExtractUserContext(req.Context(), req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !a.limiter.allow(user) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 	switch req.Method {

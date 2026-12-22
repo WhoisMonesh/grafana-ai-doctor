@@ -1,3 +1,12 @@
+import {
+  CorrelationLink,
+  EvidenceRecord,
+  RootCauseStatus,
+  ServiceDependencyGraph,
+  TelemetryCollectionMetadata,
+  UnifiedIncidentTimelineEvent,
+  ValidatedAiRcaResponse,
+} from './correlation';
 import { DashboardHealthScore, PanelDiagnosticFinding } from './diagnostics';
 import {
   ConfidenceLevel,
@@ -37,6 +46,16 @@ export interface RcaInvestigationResult {
     to: string;
   };
   steps: RcaStepRecord[];
+  baselineSelectionNote?: string;
+  dataSourceCoverage?: string[];
+  affectedServices?: string[];
+  affectedInfrastructure?: string[];
+  failureOrigin?: string;
+  failurePropagationPath?: string[];
+  detectionTime?: string;
+  firstAbnormalityTime?: string;
+  rootCauseStatus?: RootCauseStatus;
+  rollbackConsiderations?: string[];
   baselineComparisons: Array<{
     metricOrPanel: string;
     baselineMean: number | null;
@@ -44,6 +63,12 @@ export interface RcaInvestigationResult {
     changePercent: number | null;
     note: string;
   }>;
+  evidenceRegistry?: EvidenceRecord[];
+  correlations?: CorrelationLink[];
+  timeline?: UnifiedIncidentTimelineEvent[];
+  dependencyGraph?: ServiceDependencyGraph;
+  collectionMetadata?: TelemetryCollectionMetadata;
+  validatedAiRca?: ValidatedAiRcaResponse;
   structuredDiagnosis: StructuredDiagnosticOutput;
 }
 
@@ -68,6 +93,8 @@ export interface InvestigationReport {
   healthScore?: DashboardHealthScore;
   findings: PanelDiagnosticFinding[];
   anomalies: DetectedAnomaly[];
+  evidenceRegistry?: EvidenceRecord[];
+  correlations?: CorrelationLink[];
   diagnosis: StructuredDiagnosticOutput;
   remediations: RemediationAction[];
   verificationSteps: VerificationStep[];

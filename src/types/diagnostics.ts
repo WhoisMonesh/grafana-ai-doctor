@@ -1,4 +1,5 @@
 import { DataFrame } from '@grafana/data';
+import { DataFreshnessStatus } from './correlation';
 import { RemediationAction, SeverityLevel, SuggestedQuery } from './llm';
 
 export interface DashboardSummaryItem {
@@ -74,6 +75,8 @@ export interface PanelSnapshot {
   executionStatus: 'ok' | 'error' | 'empty' | 'not_executed';
   queryErrors: string[];
   partialQueryWarnings?: string[];
+  queryDurationMs?: number;
+  latestSampleTimestamp?: string;
   frames: DataFrame[];
   dataSummary: PanelDataSummary;
 }
@@ -113,8 +116,13 @@ export interface HealthFactor {
 
 export interface DashboardHealthScore {
   score: number;
-  grade: 'healthy' | 'degraded' | 'critical';
+  grade: 'healthy' | 'degraded' | 'critical' | 'insufficient_data';
   disclaimer: string;
+  methodology?: string;
+  dataCoveragePercent?: number;
+  insufficientData?: boolean;
+  freshnessStatus?: DataFreshnessStatus;
+  unknownComponents?: string[];
   factors: HealthFactor[];
 }
 

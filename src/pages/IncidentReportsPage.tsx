@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
-import { Alert, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import {
   downloadTextFile,
   exportReportAsJson,
@@ -17,6 +17,7 @@ export const IncidentReportsPage: React.FC = () => {
   const s = useStyles2(getDoctorSharedStyles);
   const [reports, setReports] = useState<InvestigationReport[]>([]);
   const [selected, setSelected] = useState<InvestigationReport | null>(null);
+  const [compareTarget, setCompareTarget] = useState<InvestigationReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState('all');
@@ -221,7 +222,45 @@ export const IncidentReportsPage: React.FC = () => {
 
             <div>
               {selected ? (
-                <DiagnosticResultView diagnosis={selected.diagnosis} />
+                <Stack direction="column" gap={2}>
+                  {reports.length > 1 && (
+                    <div className={s.card}>
+                      <InlineFieldRow>
+                        <InlineField label="Compare With Report">
+                          <Combobox
+                            width={34}
+                            options={[
+                              { label: 'None (Single View)', value: '' },
+                              ...reports
+                                .filter((r) => r.id !== selected.id)
+                                .map((r) => ({ label: `${r.title} (${r.overallSeverity})`, value: r.id })),
+                            ]}
+                            value={compareTarget?.id ?? ''}
+                            onChange={(opt) => setCompareTarget(reports.find((r) => r.id === opt?.value) ?? null)}
+                          />
+                        </InlineField>
+                      </InlineFieldRow>
+                      {compareTarget && (
+                        <div className={s.codeBox} style={{ marginTop: 8 }}>
+                          <div>
+                            <strong>Comparison:</strong> <Badge text={selected.overallSeverity} color="blue" /> vs{' '}
+                            <Badge text={compareTarget.overallSeverity} color="purple" /> · Issues:{' '}
+                            {selected.diagnosis.detectedIssues.length} vs {compareTarget.diagnosis.detectedIssues.length} ·
+                            Anomalies: {selected.anomalies.length} vs {compareTarget.anomalies.length}
+                          </div>
+                          <div>
+                            <strong>New/Unique Issues in Selected:</strong>{' '}
+                            {selected.diagnosis.detectedIssues
+                              .filter((i) => !compareTarget.diagnosis.detectedIssues.some((ci) => ci.title === i.title))
+                              .map((i) => i.title)
+                              .join(', ') || 'None'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <DiagnosticResultView diagnosis={selected.diagnosis} />
+                </Stack>
               ) : (
                 <div className={s.card}>
                   <p className={s.muted}>Select an investigation from the list to view full findings, evidence, and remediation steps.</p>

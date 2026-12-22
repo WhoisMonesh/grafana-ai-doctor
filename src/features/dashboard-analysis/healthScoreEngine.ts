@@ -400,12 +400,28 @@ export function computeExplainableHealthScore(
   coverageGaps: string[]
 ): DashboardHealthScore {
   const totalPanels = Math.max(1, snapshot.panels.length);
+  const panelsWithData = snapshot.panels.filter((p) => p.frames.length > 0 && p.dataSummary.totalRows > 0).length;
+  const dataCoveragePercent = snapshot.panels.length > 0 ? Math.round((panelsWithData / totalPanels) * 100) : 0;
 
-  const queryFailures = findings.filter((f) => f.category === 'query_failure' || f.severity === 'critical').length;
-  const queryReliabilityDeduction = Math.min(30, queryFailures * 10);
+  // Deduplicate correlated query/empty/variable symptoms per panel so one broken panel doesn't double-penalize
+  const panelsWithQueryFailure = new Set(
+    findings.filter((f) => f.category === 'query_failure').map((f) => f.panelId)
+  ).size;
+  const criticalOtherCount = findings.filter(
+    (f) => f.severity === 'critical' && f.category !== 'query_failure'
+  ).length;
+  const queryReliabilityDeduction = Math.min(30, panelsWithQueryFailure * 10 + criticalOtherCount * 8);
 
-  const emptyOrBroken = findings.filter((f) => f.category === 'empty_data' || f.category === 'null_values' || f.category === 'datasource_config').length;
-  const dataAvailabilityDeduction = Math.min(25, Math.round((emptyOrBroken / totalPanels) * 25));
+  const panelsWithDataGap = new Set(
+    findings
+      .filter(
+        (f) =>
+          (f.category === 'empty_data' || f.category === 'null_values' || f.category === 'datasource_config') &&
+          !findings.some((qf) => qf.panelId === f.panelId && qf.category === 'query_failure')
+      )
+      .map((f) => f.panelId)
+  ).size;
+  const dataAvailabilityDeduction = Math.min(25, Math.round((panelsWithDataGap / totalPanels) * 25));
 
   const anomalyOrError = findings.filter((f) => f.category === 'error_rate' || f.category === 'latency').length;
   const anomalyDeduction = Math.min(20, anomalyOrError * 8);
@@ -418,20 +434,29 @@ export function computeExplainableHealthScore(
   ).length;
   const coverageDeduction = Math.min(10, coverageGaps.length * 2 + hygieneIssues * 2);
 
+  const unknownComponents: string[] = [];
+  if (panelsWithData === 0) {
+    unknownComponents.push('All panels returned empty or failed queries — service health cannot be reliably determined.');
+  } else if (dataCoveragePercent < 50) {
+    unknownComponents.push(`Only ${dataCoveragePercent}% of panels returned telemetry (${panelsWithData}/${snapshot.panels.length}).`);
+  }
+
+  const insufficientData = snapshot.panels.length === 0 || (panelsWithData === 0 && panelsWithQueryFailure < snapshot.panels.length);
+
   const factors: HealthFactor[] = [
     {
       name: 'Query Execution Reliability',
       weight: 30,
       score: 30 - queryReliabilityDeduction,
       deduction: queryReliabilityDeduction,
-      explanation: `${queryFailures} critical/query execution failure(s) across ${snapshot.panels.length} panel(s).`,
+      explanation: `${panelsWithQueryFailure} panel query failure(s) and ${criticalOtherCount} critical threshold finding(s) across ${snapshot.panels.length} panel(s).`,
     },
     {
       name: 'Data Availability & Variables',
       weight: 25,
       score: 25 - dataAvailabilityDeduction,
       deduction: dataAvailabilityDeduction,
-      explanation: `${emptyOrBroken} empty/null/broken-variable or unresolved-datasource finding(s).`,
+      explanation: `${panelsWithDataGap} additional panel(s) with empty/null data or broken datasource/variables (deduplicated from query failures).`,
     },
     {
       name: 'Error & Latency Anomalies',
@@ -457,14 +482,27 @@ export function computeExplainableHealthScore(
   ];
 
   const totalScore = Math.max(0, Math.min(100, factors.reduce((sum, f) => sum + f.score, 0)));
-  const grade: DashboardHealthScore['grade'] =
-    totalScore >= 80 ? 'healthy' : totalScore >= 55 ? 'degraded' : 'critical';
+  const grade: DashboardHealthScore['grade'] = insufficientData
+    ? 'insufficient_data'
+    : totalScore >= 80
+      ? 'healthy'
+      : totalScore >= 55
+        ? 'degraded'
+        : 'critical';
 
   return {
     score: totalScore,
     grade,
+    dataCoveragePercent,
+    insufficientData,
+    freshnessStatus: panelsWithData > 0 ? 'fresh' : snapshot.panels.length === 0 ? 'empty' : 'partial',
+    unknownComponents,
+    methodology:
+      'Weighted additive model (Query 30 + Data 25 + Anomalies 20 + Saturation 15 + Coverage/Hygiene 10) with per-panel correlated-symptom deduplication.',
     disclaimer:
-      'Explainable observability diagnostic score computed strictly from collected dashboard query execution, data completeness, statistical anomalies, saturation signals, and panel coverage — not a direct SLA/service-uptime measurement.',
+      insufficientData
+        ? 'Insufficient data: telemetry coverage is too sparse to treat missing signals as healthy service status.'
+        : 'Explainable observability diagnostic score computed strictly from collected dashboard query execution, data completeness, statistical anomalies, saturation signals, and panel coverage — not a direct SLA/service-uptime measurement.',
     factors,
   };
 }

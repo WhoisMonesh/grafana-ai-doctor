@@ -32,6 +32,14 @@ const TOKEN_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
     replacement: '[REDACTED_BEARER_TOKEN]',
   },
   {
+    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,4096}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    replacement: '[REDACTED_PRIVATE_KEY]',
+  },
+  {
+    regex: /(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql):\/\/[^:\s/]+:[^@\s]+@/gi,
+    replacement: '[REDACTED_DB_URI]@',
+  },
+  {
     regex: /(?:token|api[_-]?key|secret|password|passwd|pwd|authorization|cookie)\s*[:=]\s*['"]?[A-Za-z0-9._\-/+]{6,}['"]?/gi,
     replacement: '[REDACTED_CREDENTIAL]',
   },

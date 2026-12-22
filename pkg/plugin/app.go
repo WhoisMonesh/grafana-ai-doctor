@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
@@ -12,7 +13,7 @@ import (
 	"github.com/whoismatrix/aidoctor/pkg/plugin/diagnostics"
 )
 
-const pluginVersion = "1.0.5"
+const pluginVersion = "2.0.0"
 
 var (
 	_ backend.CallResourceHandler   = (*App)(nil)
@@ -25,6 +26,7 @@ type App struct {
 	backend.CallResourceHandler
 	settings diagnostics.Settings
 	store    *analysis.ReportStore
+	limiter  *userRateLimiter
 }
 
 // NewApp creates a new Grafana AI Doctor backend instance.
@@ -40,6 +42,7 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 	app := &App{
 		settings: cfg,
 		store:    analysis.NewReportStore(cfg.RetentionDays),
+		limiter:  newUserRateLimiter(120, time.Minute),
 	}
 
 	mux := http.NewServeMux()

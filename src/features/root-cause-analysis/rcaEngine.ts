@@ -4,10 +4,14 @@ import {
   LogsAnalysisResult,
   RcaInvestigationResult,
   RcaStepRecord,
+  RootCauseStatus,
+  TelemetryCollectionMetadata,
   TraceAnalysisResult,
 } from '../../types';
 import { collectDashboardSnapshot } from '../../services/dashboard/dashboardCollector';
 import { resolveTimeRangeMs } from '../../services/datasource/datasourceService';
+import { buildCorrelatedEvidence } from '../../services/correlation/correlationEngine';
+import { buildEmptyCollectionMetadata, evaluateDataFreshness } from '../../services/realtime/telemetryEngine';
 import { analyzeDashboardSnapshot } from '../dashboard-analysis/healthScoreEngine';
 import { buildDeterministicDiagnosticOutput } from '../../services/analysis/deterministicFallback';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../anomaly-detection/anomalyEngine';
@@ -22,13 +26,16 @@ export interface RunRcaParams {
   logsResult?: LogsAnalysisResult;
   tracesResult?: TraceAnalysisResult;
   firingAlerts?: GrafanaAlertSnapshot[];
+  signal?: AbortSignal;
 }
 
 /**
- * Executes the 10-step structured Root Cause Analysis workflow strictly from real telemetry.
+ * Executes the 10-step structured Root Cause Analysis workflow strictly from real telemetry,
+ * multi-candidate baseline selection, and unified Metrics + Logs + Traces correlation.
  */
 export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promise<RcaInvestigationResult> {
-  const startedAt = new Date().toISOString();
+  const startMs = Date.now();
+  const startedAt = new Date(startMs).toISOString();
   const investigationId = `rca-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const steps: RcaStepRecord[] = [];
   const entityFilterLower = (params.entityFilter || params.serviceName || '').trim().toLowerCase();
@@ -77,11 +84,14 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     evidenceRefs: affectedDiag.findings.map((f) => f.id),
   });
 
-  // Step 3: Determine issue time window & baseline window (immediately preceding equal duration)
+  // Step 3 & 4: Evaluate multiple baseline candidates (preceding equal window + 24h same-time-of-day)
+  // rather than blindly assuming the immediately preceding window was healthy.
   const { fromMs, toMs } = resolveTimeRangeMs(params.from, params.to);
   const durationMs = Math.max(60_000, toMs - fromMs);
-  const baselineFromMs = fromMs - durationMs;
-  const baselineToMs = fromMs;
+  const prevFromMs = fromMs - durationMs;
+  const prevToMs = fromMs;
+  const dayAgoFromMs = fromMs - 86_400_000;
+  const dayAgoToMs = toMs - 86_400_000;
 
   steps.push({
     stepNumber: 3,
@@ -91,12 +101,44 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     evidenceRefs: [],
   });
 
-  // Step 4: Compare affected period against baseline period across ALL labeled series (not only [0])
-  const baselineSnapshot = await collectDashboardSnapshot(params.dashboardUid, {
+  const prevBaseline = await collectDashboardSnapshot(params.dashboardUid, {
     executeQueries: true,
-    fromOverride: String(baselineFromMs),
-    toOverride: String(baselineToMs),
+    fromOverride: String(prevFromMs),
+    toOverride: String(prevToMs),
   });
+  const prevDiag = analyzeDashboardSnapshot({
+    ...prevBaseline,
+    panels: targetPanel ? prevBaseline.panels.filter((p) => p.id === targetPanel.id) : prevBaseline.panels,
+  });
+
+  let baselineSnapshot = prevBaseline;
+  let baselineFromMs = prevFromMs;
+  let baselineToMs = prevToMs;
+  let baselineSelectionNote = `Selected immediately preceding window (${Math.round(durationMs / 60_000)}m prior; health=${prevDiag.healthScore.score}/100).`;
+
+  if (prevDiag.healthScore.score < 70 || prevDiag.healthScore.insufficientData) {
+    try {
+      const dayAgoSnapshot = await collectDashboardSnapshot(params.dashboardUid, {
+        executeQueries: true,
+        fromOverride: String(dayAgoFromMs),
+        toOverride: String(dayAgoToMs),
+      });
+      const dayAgoDiag = analyzeDashboardSnapshot({
+        ...dayAgoSnapshot,
+        panels: targetPanel ? dayAgoSnapshot.panels.filter((p) => p.id === targetPanel.id) : dayAgoSnapshot.panels,
+      });
+      if (!dayAgoDiag.healthScore.insufficientData && dayAgoDiag.healthScore.score > prevDiag.healthScore.score) {
+        baselineSnapshot = dayAgoSnapshot;
+        baselineFromMs = dayAgoFromMs;
+        baselineToMs = dayAgoToMs;
+        baselineSelectionNote = `Preceding window had active degradation (score ${prevDiag.healthScore.score}/100); switched baseline to -24h same-time-of-day window (score ${dayAgoDiag.healthScore.score}/100).`;
+      } else {
+        baselineSelectionNote = `Preceding window scored ${prevDiag.healthScore.score}/100 and -24h window scored ${dayAgoDiag.healthScore.score}/100; retaining preceding window with caveat.`;
+      }
+    } catch {
+      baselineSelectionNote = `Preceding window scored ${prevDiag.healthScore.score}/100 (-24h candidate unavailable).`;
+    }
+  }
 
   const rawComparisons: RcaInvestigationResult['baselineComparisons'] = [];
   for (const p of scopedSnapshot.panels) {
@@ -195,10 +237,29 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     evidenceRefs: anomalyList.map((a) => a.id),
   });
 
-  // Step 6-10: Synthesize evidence-supported root causes, rank hypotheses, remediations, verification, and report
+  // Step 6-7: Build Unified Evidence Registry & Cross-Signal Correlation Engine
+  const panelContext = scopedSnapshot.panels.map((p) => ({
+    panelTitle: p.title,
+    datasourceUid: p.targets[0]?.datasourceUid,
+    summaryText: p.queryErrors.length > 0
+      ? `Query errors: ${p.queryErrors.join('; ')}`
+      : p.dataSummary.numericStats[0]
+        ? `Series ${p.dataSummary.numericStats[0].fieldName} latest=${p.dataSummary.numericStats[0].latest} max=${p.dataSummary.numericStats[0].max}`
+        : `Rows=${p.dataSummary.totalRows}`,
+  }));
+
+  const correlationOutput = buildCorrelatedEvidence({
+    timeRange: { from: params.from, to: params.to },
+    logsResult: params.logsResult,
+    tracesResult: params.tracesResult,
+    anomalies: anomalyList,
+    panelContext,
+  });
+
+  // Step 8-10: Synthesize evidence-supported root causes, rank hypotheses, remediations, verification, and report
   const structuredDiagnosis = buildDeterministicDiagnosticOutput(
     affectedDiag,
-    'Structured 10-step RCA evidence synthesis complete.',
+    `Structured 10-step RCA evidence synthesis complete (${correlationOutput.evidenceRecords.length} evidence records, ${correlationOutput.correlationLinks.length} cross-signal correlations).`,
     {
       anomalies: anomalyList,
       logsResult: params.logsResult,
@@ -263,6 +324,68 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     }
   );
 
+  const allFrames = scopedSnapshot.panels.flatMap((p) => p.frames);
+  const allErrors = scopedSnapshot.panels.flatMap((p) => p.queryErrors);
+  const freshness = evaluateDataFreshness(allFrames, params.from, params.to, allErrors);
+  const missingSignals: string[] = [];
+  if (!params.logsResult) {
+    missingSignals.push('Loki logs (not queried or unavailable)');
+  }
+  if (!params.tracesResult) {
+    missingSignals.push('Tempo traces (not queried or unavailable)');
+  }
+  const collectionMetadata: TelemetryCollectionMetadata = buildEmptyCollectionMetadata({
+    collectedAt: startedAt,
+    queryDurationMs: Date.now() - startMs,
+    freshnessStatus: freshness.status,
+    latestSampleAgeSec: freshness.latestSampleAgeSec,
+    sampled: Boolean(params.logsResult?.sampledDisclosure),
+    samplingNote: params.logsResult?.sampledDisclosure,
+    missingSignals,
+    errors: allErrors.slice(0, 10),
+  });
+
+  const hasConfirmedEvidence =
+    structuredDiagnosis.detectedIssues.some((i) => i.severity === 'critical' || i.severity === 'high') &&
+    correlationOutput.correlationLinks.some((c) => c.strength === 'strong');
+  const rootCauseStatus: RootCauseStatus =
+    correlationOutput.evidenceRecords.length === 0
+      ? 'insufficient_evidence'
+      : hasConfirmedEvidence
+        ? 'strongly_supported_hypothesis'
+        : structuredDiagnosis.rootCauseHypotheses.length > 0
+          ? 'possible_hypothesis'
+          : 'unknown';
+
+  const dataSourceCoverage = [
+    `Metrics/Dashboard (${scopedSnapshot.panels.length} panels)`,
+    params.logsResult ? `Logs (${params.logsResult.datasourceName})` : 'Logs (unavailable)',
+    params.tracesResult ? `Traces (${params.tracesResult.datasourceName})` : 'Traces (unavailable)',
+  ];
+
+  const affectedServices = Array.from(
+    new Set(
+      correlationOutput.evidenceRecords
+        .map((e) => e.service)
+        .filter((s) => s && s !== 'unknown-service')
+    )
+  ).slice(0, 15);
+
+  const affectedInfrastructure = Array.from(
+    new Set(
+      correlationOutput.evidenceRecords
+        .map((e) => e.dimensions?.pod || e.dimensions?.node || e.dimensions?.namespace)
+        .filter((v): v is string => Boolean(v))
+    )
+  ).slice(0, 15);
+
+  const firstAbnormalityTime = correlationOutput.timelineEvents[0]?.timestamp ?? startedAt;
+  const rollbackConsiderations = [
+    'Review recent commits, Helm/Kustomize config changes, or feature flags preceding firstAbnormalityTime before rolling back.',
+    'Confirm database schema migrations or queue consumer contract compatibility before downgrading service versions.',
+    'This plugin is read-only and performs no automated rollbacks or infrastructure mutations.',
+  ];
+
   return {
     investigationId,
     startedAt,
@@ -284,7 +407,22 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
       to: new Date(baselineToMs).toISOString(),
     },
     steps,
+    baselineSelectionNote,
+    dataSourceCoverage,
+    affectedServices,
+    affectedInfrastructure,
+    failureOrigin: correlationOutput.dependencyGraph.suspectedOriginService,
+    failurePropagationPath: correlationOutput.dependencyGraph.propagationPath,
+    detectionTime: startedAt,
+    firstAbnormalityTime,
+    rootCauseStatus,
+    rollbackConsiderations,
     baselineComparisons,
+    evidenceRegistry: correlationOutput.evidenceRecords,
+    correlations: correlationOutput.correlationLinks,
+    timeline: correlationOutput.timelineEvents,
+    dependencyGraph: correlationOutput.dependencyGraph,
+    collectionMetadata,
     structuredDiagnosis,
   };
 }

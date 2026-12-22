@@ -363,9 +363,12 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
               <Combobox
                 width={26}
                 options={[
-                  { label: 'Combined (MAD + Z + Saturation)', value: 'combined' },
+                  { label: 'Combined (MAD + EWMA + IQR + ChangePoint + Saturation)', value: 'combined' },
                   { label: 'MAD Robust Z-Score', value: 'mad' },
                   { label: 'Classical Z-Score', value: 'zscore' },
+                  { label: 'EWMA Smoothed Trend', value: 'ewma' },
+                  { label: 'Quantile / IQR Fence', value: 'quantile_iqr' },
+                  { label: 'Change-Point Mean Shift', value: 'change_point' },
                   { label: 'Saturation & Missing Only', value: 'saturation_only' },
                 ]}
                 value={algorithm}

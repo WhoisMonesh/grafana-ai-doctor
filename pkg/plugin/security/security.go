@@ -46,23 +46,6 @@ func ExtractUserContext(ctx context.Context, req *http.Request) (UserContext, er
 		}, nil
 	}
 
-	// Fallback to Grafana-injected auth headers only if running behind Grafana's resource proxy in tests.
-	if req != nil {
-		login := strings.TrimSpace(req.Header.Get("X-Grafana-User"))
-		if login != "" {
-			role := strings.TrimSpace(req.Header.Get("X-Grafana-Role"))
-			if role == "" {
-				role = "Viewer"
-			}
-			return UserContext{
-				Login:     login,
-				Role:      role,
-				Namespace: ns,
-				OrgID:     parseOrgIDFromNamespace(ns),
-			}, nil
-		}
-	}
-
 	return UserContext{}, ErrUnauthorized
 }
 
@@ -97,6 +80,8 @@ var (
 	awsKeyPattern   = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
 	skKeyPattern    = regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`)
 	ghTokenPattern  = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`)
+	privateKeyPat   = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	dbUriPattern    = regexp.MustCompile(`(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|mssql)://[^:\s/]+:[^@\s]+@`)
 	emailPattern    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	ipv4Pattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 )
@@ -124,6 +109,8 @@ func RedactText(input string, opts RedactionOptions) (string, int) {
 	}
 
 	out := input
+	out = replace(privateKeyPat, "[REDACTED_PRIVATE_KEY]", out)
+	out = replace(dbUriPattern, "[REDACTED_DB_URI]@", out)
 	out = replace(jwtPattern, "[REDACTED_JWT]", out)
 	out = replace(awsKeyPattern, "[REDACTED_AWS_KEY]", out)
 	out = replace(skKeyPattern, "[REDACTED_API_KEY]", out)

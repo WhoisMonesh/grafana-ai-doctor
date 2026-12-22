@@ -1,38 +1,32 @@
 # Changelog
 
-## 1.0.5 (2026-12-18)
+## 2.0.0 (2026-12-22) — Unified Observability Intelligence Engine
 
-- Deepened Root Cause Analysis and deterministic saturation diagnosis with full series label preservation (`device`, `mountpoint`, `app`, `instance`), flatline 100% capacity exhaustion checks, and firing Grafana alert correlation.
-- Fixed false query execution errors on working panels by preserving complete panel target payloads, skipping hidden targets, resolving built-in interval variables (`$__interval`, `$__rate_interval`), and supporting native `DataSourceSrv.query()` fallback.
-- Added shared `TimeRangeSelector` (presets and custom ranges) to Panel Analyzer, Metrics Intelligence, Trace Intelligence, Logs Intelligence, Anomaly Detection, Dashboard Analyzer, and RCA.
-- Upgraded Logs Intelligence (auto-discovered Loki labels/values, LogQL builder, focus presets, regex/include/exclude filtering, trend timeline), Trace Intelligence (Tempo/Jaeger service discovery, status/duration/TraceQL filters, per-service stats), Anomaly Detection (algorithm/sensitivity/baseline split selectors, ad-hoc query mode, capacity anomalies), and added interactive follow-up Q&A plus Grafana Alert Rule YAML generation.
+### Highlights
+- **Unified Metrics + Logs + Traces Correlation Engine**: Added `src/services/correlation/correlationEngine.ts`, `evidenceRegistry.ts`, and `labelNormalizer.ts` to assign sequential evidence IDs (`MET-NNN`, `LOG-NNN`, `TRC-NNN`, `ANM-NNN`, `COR-NNN`) and establish weighted direct/contextual/weak correlations with explicit causal disclaimers.
+- **Real-Time Telemetry Engine**: Added `src/services/realtime/telemetryEngine.ts` with bounded concurrency (`runBounded`), in-flight request deduplication, short-lived permission-scoped caching, `AbortSignal` cancellation, sample freshness/staleness classification, and material-change fingerprinting to avoid redundant LLM calls.
+- **10-Tab Unified Investigation UI & Visualizations**: Upgraded Root Cause Analysis into a 10-tab workspace (`Executive Summary`, `Root Cause`, `Metrics`, `Logs`, `Traces`, `Correlation`, `Incident Timeline`, `Service Dependencies`, `Evidence`, `Remediation`) with live auto-refresh (`Off / 15s / 30s / 60s`), `ServiceDependencyGraphView`, `IncidentTimelineView`, and searchable `EvidenceDrawerView` with Grafana Explore deep links.
+- **Log Intelligence v2**: Added multiline Java/Python/Go stack-trace folding, structured JSON + logfmt extraction (`service`, `namespace`, `pod`, `exceptionType`, `errorCode`, `httpStatus`, `traceId`, `requestId`), `connection_pool` classification, equal-window baseline comparison (`baselineCount`, `changePercent`, `isNewSignature`), and explicit sampling disclosure.
+- **Trace Intelligence v2**: Added interval-merging critical-path calculation, clock-skew guard, sibling retry-burst (`retry_storm`) & timeout-propagation detectors, healthy-vs-affected baseline slowdown factor, and structured diagnostic answers covering request entry, fault origin, dependencies, and upstream impact.
+- **Anomaly Detection v2**: Added cumulative counter-reset suppression, EWMA trend detector, Quantile/IQR fence detector, Change-Point mean shift, variance surge ratio, stale-telemetry age check, flatline detector, and per-series anomaly deduplication.
+- **Explainable Health Score & Baseline Selection v2**: Added correlated-symptom deduplication across panels, data coverage percentage, and `insufficient_data` grading so missing telemetry is never scored healthy; RCA baseline selection now evaluates both preceding and `-24h` same-time-of-day windows.
+- **Validated AI Reasoning & Security Hardening**: Added strict `validateAiResponseAgainstRegistry()` rejecting fabricated/nonexistent evidence IDs; removed HTTP header auth fallback in Go `ExtractUserContext`; added PEM private-key & DB URI redaction in Go & TypeScript; added Go backend per-user sliding-window rate limiting (`429`) and regression tests covering all 20 incident scenarios.
+
+## 1.0.5 (2026-12-18)
+- Deepened RCA and deterministic saturation diagnosis with full series label preservation (`device`, `mountpoint`, `app`, `instance`), flatline 100% capacity exhaustion checks, and firing Grafana alert correlation.
+- Fixed false query execution errors on working panels and added shared `TimeRangeSelector`.
 
 ## 1.0.4 (2026-12-17)
-
 - Set `go 1.27.4` in `go.mod` for compatibility with Grafana Catalog's hosted `govulncheck` validator (`1.27.4`) while keeping `golang.org/x/net v0.64.0` and Release builds on Go `1.27.5`.
 
 ## 1.0.3 (2026-12-17)
-
-- Replaced local filesystem persistence in `pkg/plugin/analysis/store.go` with bounded in-memory tenant-isolated storage to comply with Grafana Catalog security rules (`code-rules-access-file-system-with-os`).
-- Updated Go toolchain requirement to `1.27.5` and `golang.org/x/net` to `v0.64.0` to resolve `govulncheck` findings.
-- Fixed extension registration (`path` fallback on `addLink`) and skipped false empty-query lint warnings for non-text utility data sources such as `testdata`.
+- Replaced local filesystem persistence in `pkg/plugin/analysis/store.go` with bounded in-memory tenant-isolated storage.
 
 ## 1.0.2 (2026-12-17)
-
-- Updated plugin ID to `shortpiranha1554-aidoctor-app` to match the registered Grafana Cloud organization.
+- Updated plugin ID to `shortpiranha1554-aidoctor-app`.
 
 ## 1.0.1 (2026-12-17)
-
-- Fixed Go backend `golangci-lint` findings (migrated `PluginContext.OrgID` to `PluginContext.Namespace` and checked `req.Body.Close` error).
-- Set `grafanaDependency` to `>=12.0.0` matching `@grafana/ui` `Combobox` and UI extension compatibility, verified across Grafana 12.0–13.4 and nightly E2E tests.
-- Configured Go `1.27.5` and Node `24` in the GitHub Actions Release workflow.
+- Fixed Go backend `golangci-lint` findings and set `grafanaDependency` to `>=12.0.0`.
 
 ## 1.0.0 (2026-12-16)
-
-### Initial Release
-- Added Grafana App Plugin (`whoismatrix-aidoctor-app`) with 10-page navigation (AI Overview, Dashboard Analyzer, Panel Analyzer, Root Cause Analysis, Metrics Intelligence, Logs Intelligence, Trace Intelligence, Anomaly Detection, Incident Reports, Configuration).
-- Integrated `@grafana/llm` for LLM availability/provider health detection, token-budgeted RxJS streaming completions, cancellation, timeouts, and structured output parsing with deterministic fallback.
-- Integrated optional `@grafana/llm` Grafana MCP (`StreamableHTTPClientTransport`) read-only tooling with automatic Grafana HTTP API fallback.
-- Implemented Dashboard & Panel Extension integrations (`DashboardPanelMenu`, `DashboardSidebar`, `CommandPalette`, `DataSourceConfigActions`).
-- Implemented explainable 0–100 Observability Health Score, PromQL/LogQL static linter, MAD/Z-score statistical anomaly detection, Loki log clustering with secret/PII redaction, Tempo span/dependency analysis, and 10-step RCA workflow.
-- Implemented Go backend (`pkg/plugin`) with Grafana `PluginContext` RBAC enforcement, org/user-isolated investigation persistence with retention eviction, query validation, and server-side redaction endpoints.
+- Initial release of Grafana AI Doctor App Plugin.

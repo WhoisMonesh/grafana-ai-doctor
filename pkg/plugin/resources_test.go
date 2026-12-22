@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/whoismatrix/aidoctor/pkg/plugin/analysis"
@@ -187,5 +188,33 @@ func TestCallResourceAuthorizationAndRoutes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRateLimiterBlocksAbuse(t *testing.T) {
+	inst, err := NewApp(context.Background(), backend.AppInstanceSettings{})
+	if err != nil {
+		t.Fatalf("new app: %s", err)
+	}
+	app := inst.(*App)
+	app.limiter = newUserRateLimiter(2, time.Minute)
+
+	for i := 0; i < 3; i++ {
+		var r mockCallResourceResponseSender
+		err := app.CallResource(context.Background(), &backend.CallResourceRequest{
+			PluginContext: pCtx("alice", "Editor", 1),
+			Method:        http.MethodPost,
+			Path:          "validate-query",
+			Body:          []byte(`{"dialect":"prometheus","query":"up"}`),
+		}, &r)
+		if err != nil {
+			t.Fatalf("CallResource error: %s", err)
+		}
+		if i < 2 && r.response.Status != http.StatusOK {
+			t.Fatalf("expected 200 on request %d, got %d", i+1, r.response.Status)
+		}
+		if i == 2 && r.response.Status != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 on request %d, got %d", i+1, r.response.Status)
+		}
 	}
 }

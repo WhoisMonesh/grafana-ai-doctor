@@ -2,15 +2,41 @@
   <img src="src/img/logo.svg" alt="Grafana AI Doctor logo" width="96" height="96" />
 </p>
 
-<h1 align="center">Grafana AI Doctor</h1>
+<h1 align="center">Grafana AI Doctor v2.0.0 — Unified Observability Intelligence Engine</h1>
 
 <p align="center">
-  Evidence-backed dashboard diagnostics, panel troubleshooting, statistical anomaly detection, multi-signal telemetry intelligence (metrics, logs, traces), and 10-step root cause analysis for Grafana.
+  Evidence-driven Grafana diagnostics, cross-signal Metrics + Logs + Traces correlation, statistical anomaly detection, service dependency propagation mapping, and 10-step Root Cause Analysis built for Grafana.
 </p>
 
 ---
 
-**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an open-source Grafana App Plugin that integrates with the official **Grafana LLM App** (`grafana-llm-app`) via `@grafana/llm` for streaming AI synthesis and optional **Grafana MCP** tooling, while remaining fully functional in deterministic mode when LLM or MCP features are disabled or unconfigured.
+**Grafana AI Doctor** (`shortpiranha1554-aidoctor-app`) is an Apache-2.0 licensed open-source Grafana App Plugin that connects real Grafana telemetry from metrics, logs, and distributed traces into an inspectable evidence registry (`MET-NNN`, `LOG-NNN`, `TRC-NNN`, `ANM-NNN`, `COR-NNN`). When the official **Grafana LLM App** (`grafana-llm-app`) is installed and enabled, every AI hypothesis streamed via `@grafana/llm` is strictly validated against real collected evidence IDs — ungrounded or fabricated claims are automatically flagged and downgraded. When LLM or MCP integrations are absent or disabled, every diagnostic engine operates deterministically without synthetic telemetry.
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  Dash["Grafana Dashboards & Panels"] --> RT["Real-Time Telemetry Engine (Dedup, Cache, Abort, Freshness)"]
+  Prom["Metrics (Prometheus, Mimir, CloudWatch, Azure, GCP, Influx, Graphite)"] --> RT
+  Loki["Logs (Loki + Structured JSON / Logfmt / Multiline)"] --> RT
+  Tempo["Traces (Tempo / Jaeger Critical Path & Spans)"] --> RT
+  RT --> Eng["Diagnostic Engines (Logs v2, Traces v2, Anomaly v2, Health Score v2)"]
+  Eng --> Reg["Evidence Registry + Cross-Signal Correlation Engine"]
+  Reg --> Graph["Service Dependency & Propagation Graph + Timeline"]
+  Reg --> Val["Validated @grafana/llm Reasoning & Optional Grafana MCP"]
+  Reg --> Backend["Go Backend (/validate-query, /redact, /reports, Rate Limit & RBAC)"]
+```
+
+## Key Features
+
+- **Real-Time Telemetry Collection Engine**: Request deduplication, permission-aware 15s caching, bounded concurrency, `AbortSignal` cancellation, sample freshness classification (`fresh`, `stale`, `delayed`, `empty`), and material-change fingerprinting to avoid redundant LLM calls.
+- **Unified Metrics, Logs & Traces Correlation**: Weighted direct (`traceId`/`requestId`), contextual (`service` + `pod` + window), and weak (`timestamp_only` with causal disclaimers) correlation across signals, materialized in an expandable `EvidenceDrawerView` with Grafana Explore deep links.
+- **10-Tab Root Cause Analysis Workspace**: Inspect Executive Summary, 10-Step Root Cause Trace (evaluating preceding & `-24h` baseline candidates), Metrics Baseline Deltas, Logs, Traces, Cross-Signal Correlations, Chronological Incident Timeline, Interactive Service Dependency & Failure Propagation Graph, Evidence Registry, and Read-Only Remediations — with Live Auto-Refresh (`Off / 15s / 30s / 60s`).
+- **Logs Intelligence v2**: Auto-discovers Loki labels/values, folds multiline stack traces, extracts structured JSON/logfmt metadata (`exceptionType`, `errorCode`, `httpStatus`, `traceId`), detects `connection_pool` / `disk_io` / `oom` / `k8s_pod` / `timeout` clusters, diffs against baseline windows, and explicitly discloses log sampling limits.
+- **Trace Intelligence v2**: Computes interval-merged critical paths (handling parallel sibling spans accurately), detects clock skew, retry bursts (`retry_storm`), and timeout propagation, compares healthy vs affected trace latencies, and summarizes root entry vs fault origin services.
+- **Statistical Anomaly Detection v2**: Combines MAD Z-score, Classical Z-score, EWMA trend control limits, Quantile IQR fences, Change-Point step shifts, variance surge ratio, flatline, and stale/missing telemetry checks with cumulative counter-reset protection and capacity saturation checks.
+- **Explainable Health Score (0–100)**: Deduplicates correlated panel symptoms, tracks data coverage %, and marks missing telemetry as `insufficient_data` rather than healthy.
+- **Investigation Archive & Comparison**: Org- and user-isolated backend archive supporting side-by-side investigation comparison plus Markdown, JSON, clipboard, and print-to-PDF export.
 
 ## Screenshots
 
@@ -22,54 +48,51 @@
 | --- | --- |
 | ![Panel Analyzer](src/img/screenshots/panel-analyzer.png) | ![Root Cause Analysis](src/img/screenshots/root-cause-analysis.png) |
 
-## Key Features
+## Supported Data Sources & Versions
 
-- **AI Overview**: Real-time summary of datasource connectivity health, analyzed dashboards/panels, active anomalies, critical errors, failed queries, and saved investigations (never fabricated).
-- **Dashboard Analyzer**: Collects dashboard JSON, template variables, annotations, panel queries, returned data frames, and execution errors; inspects each panel independently; and computes an **explainable 0–100 Observability Health Score** with factor-by-factor deductions.
-- **Panel Analyzer**: Integrates directly with Grafana's `DashboardPanelMenu` (`AI Doctor: Analyze Panel`), inspecting queries, transformations, units, thresholds, data frames, and PromQL/LogQL lint rules with copyable query improvements. Never auto-modifies dashboards.
-- **Root Cause Analysis Engine**: Executes a 10-step structured workflow comparing the affected time window against a preceding baseline window and separating **Confirmed Observations**, **Strongly Supported Conclusions**, **Possible Explanations**, and **Unknown Information**.
-- **Metrics, Logs & Trace Intelligence**:
-  - Metrics discovery and diagnostic queries for Prometheus, Mimir, InfluxDB, Graphite, CloudWatch, Azure Monitor, and Google Cloud Monitoring.
-  - Loki log clustering with automatic secret/PII redaction and data minimization.
-  - Tempo slow/failed span bottleneck detection, service dependency mapping, and cross-signal correlation hints.
-- **Statistical Anomaly Detection**: Robust MAD & Z-score spike/drop detection, baseline shift detection, missing telemetry detection, and sustained threshold breach detection with configurable sensitivity.
-- **Incident Reports & Exports**: Namespace- and user-isolated investigation archive managed by the Go backend with retention eviction and Markdown, JSON, clipboard, and print-ready PDF export.
+- **Metrics**: Prometheus, Grafana Mimir, CloudWatch, Azure Monitor, Google Cloud Monitoring, InfluxDB, Graphite (via capability-aware Grafana data source query adapters).
+- **Logs**: Grafana Loki (with native `/loki/api/v1/labels` discovery and LogQL queries) and generic Grafana log data sources.
+- **Traces**: Grafana Tempo (TraceQL v2 & legacy search) and Jaeger.
+- **Grafana Compatibility**: Grafana `>= 12.0.0` (verified on Grafana 12.1–13.4).
+- **Optional Integrations**: `grafana-llm-app` for streaming LLM synthesis via `@grafana/llm`, and `grafana-llm-app >= 0.22.0` for optional read-only Grafana MCP resource discovery.
 
-## Prerequisites & Compatibility
+## Installation & Upgrade from v1.0.x
 
-- **Grafana**: `>= 12.0.0` (E2E verified against Grafana 12.1, 13.1, 13.4, and nightly; built with Grafana Plugin SDK v13.2.x & `grafana-plugin-sdk-go` v0.303.x).
-- **Grafana LLM App** (`grafana-llm-app`): Optional for deterministic diagnostics; required for streaming AI synthesis. Version `>= 0.22.0` required for optional Grafana MCP integration.
+### Fresh Install
+1. Download `shortpiranha1554-aidoctor-app-2.0.0.zip` from [GitHub Releases](https://github.com/WhoisMonesh/grafana-ai-doctor/releases).
+2. Extract into your Grafana plugins directory (`/var/lib/grafana/plugins/shortpiranha1554-aidoctor-app`).
+3. Make sure the backend binary `gpx_aidoctor_*` matches your OS/architecture and is executable (`chmod +x gpx_aidoctor_*`).
+4. In self-managed environments prior to official catalog signing, allow loading via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=shortpiranha1554-aidoctor-app`.
+5. Restart Grafana and enable **Grafana AI Doctor** under **Administration → Plugins**.
 
-## Installation
-
-1. Download the latest plugin archive from [GitHub Releases](https://github.com/WhoisMonesh/grafana-ai-doctor/releases) (or build from source).
-2. Extract it into your Grafana plugins directory (e.g., `/var/lib/grafana/plugins/shortpiranha1554-aidoctor-app`).
-3. If running an unsigned build in a development environment, allow loading via `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=shortpiranha1554-aidoctor-app`.
-4. Restart Grafana and enable **Grafana AI Doctor** under **Administration → Plugins**.
+### Upgrading from v1.0.x to v2.0.0
+1. Replace the plugin directory contents with the `2.0.0` release archive (same plugin ID `shortpiranha1554-aidoctor-app`, existing AppConfig settings preserved).
+2. Restart Grafana so the updated `gpx_aidoctor` Go backend (`2.0.0`) initializes.
+3. Note: Because v2.0.0 removes legacy HTTP header identity fallback and adds PEM/DB-URI redaction, ensure Grafana's standard authenticated `PluginContext` is used when invoking plugin routes.
 
 ## Configuration
 
 1. Open **Administration → Plugins → Grafana AI Doctor → Configuration**.
-2. Verify that **Grafana LLM App** (`grafana-llm-app`) is detected and healthy. All LLM API keys and provider configurations remain managed inside **Grafana LLM App** — Grafana AI Doctor never stores LLM API keys.
-3. Configure model tier preference (`base` / `large`), stream timeout, token budget, optional MCP usage, redaction policies (secrets, emails, IPs, custom regexes), default anomaly sensitivity, and report retention days.
+2. Verify **Grafana LLM App** detection status (all LLM API keys stay strictly inside `grafana-llm-app`).
+3. Adjust model preference (`base` / `large`), stream timeout, token budget, MCP toggle, redaction policies (secrets/PEM/DB-URI, emails, IPv4, custom regexes), default anomaly sensitivity, and investigation retention days.
 
-## Documentation
-
-- Architecture Guide: `docs/architecture.md`
-- Security & Privacy Model: `docs/security.md`
-
-## Development & Testing
+## Development & Verification
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm run lint
 npm run test:ci
 npm run build
-go test -v ./pkg/...
-mage -v buildAll
+go vet ./...
+go test -race ./pkg/...
+govulncheck ./...
 ```
 
-## License
+## Security & Documentation
 
-Licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- Security Policy: `SECURITY.md`
+- v2.0.0 Security Audit: `docs/security-audit-v2.md`
+- Dependency Audit: `docs/dependency-audit.md`
+- Architecture Guide: `docs/architecture.md`
+- License: Apache-2.0 (`LICENSE`)

@@ -376,7 +376,33 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
                 <span className={s.muted}>Max Duration</span>
                 <span className={s.statValue}>{result.maxDurationMs !== null ? `${result.maxDurationMs} ms` : 'Unavailable'}</span>
               </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Critical Path P95</span>
+                <span className={s.statValue}>
+                  {result.criticalPathDurationMs !== undefined && result.criticalPathDurationMs !== null
+                    ? `${result.criticalPathDurationMs} ms`
+                    : 'Unavailable'}
+                </span>
+              </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Origin Candidate</span>
+                <span className={s.statValue}>{result.originService || result.rootServiceName || 'N/A'}</span>
+              </div>
             </div>
+
+            {result.diagnosticAnswers && result.diagnosticAnswers.length > 0 && (
+              <div className={s.card}>
+                <h4 style={{ marginTop: 0 }}>Trace Investigation Diagnostic Summary</h4>
+                <div className={s.grid2}>
+                  {result.diagnosticAnswers.map((qa) => (
+                    <div key={qa.question}>
+                      <strong>{qa.question}</strong>
+                      <div className={s.muted}>{qa.answer}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {result.correlatedSignals.length > 0 && (
               <Alert title="Cross-Signal Correlation Hints" severity="info">

@@ -32,14 +32,13 @@ interface TempoTraceDetail {
     resource?: { attributes?: Array<{ key: string; value?: { stringValue?: string } }> };
     scopeSpans?: Array<{ spans?: TempoSpanLike[] }>;
   }>;
-  // Jaeger trace JSON support
   data?: Array<{
     traceID?: string;
     spans?: Array<{
       traceID?: string;
       spanID?: string;
       operationName?: string;
-      duration?: number; // microseconds
+      duration?: number;
       startTime?: number;
       processID?: string;
       references?: Array<{ refType?: string; spanID?: string }>;
@@ -169,7 +168,6 @@ export async function runTracesIntelligence(
         `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/search?${params.toString()}`
       );
     } catch {
-      // Fallback for older Tempo versions without TraceQL `q` parameter support
       const legacyParams = new URLSearchParams({
         start: String(Math.floor(fromMs / 1000)),
         end: String(Math.floor(toMs / 1000)),
@@ -192,33 +190,55 @@ export async function runTracesIntelligence(
     }));
   }
 
-  const durations: number[] = [];
+  const healthyDurations: number[] = [];
+  const affectedDurations: number[] = [];
+  const allDurations: number[] = [];
+  const criticalPathDurations: number[] = [];
   const spanIssues: TraceSpanIssue[] = [];
-  const edgeMap = new Map<string, { parent: string; child: string; callCount: number; errorCount: number }>();
+  const edgeMap = new Map<string, { parent: string; child: string; callCount: number; errorCount: number; durations: number[] }>();
   const serviceAgg = new Map<string, { durations: number[]; errorCount: number }>();
+
   let failedTracesCount = 0;
+  let retrySpanCount = 0;
+  let timeoutPropagationDetected = false;
+  let clockSkewDetected = false;
+  const rootServices = new Map<string, number>();
+  const originServices = new Map<string, number>();
 
   const inspectMax = Math.min(traceIdsToInspect.length, Math.min(20, limit));
   for (const t of traceIdsToInspect.slice(0, inspectMax)) {
-    if (typeof t.durationMs === 'number') {
-      durations.push(t.durationMs);
-    }
-
     try {
       const detail = await getBackendSrv().get<TempoTraceDetail>(
         `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/api/traces/${encodeURIComponent(t.traceID)}`
       );
       const analysis = analyzeTempoTraceDetail(t.traceID, detail, minDurationMs);
+      const traceDur = t.durationMs ?? analysis.criticalPathDurationMs;
+      allDurations.push(traceDur);
+      criticalPathDurations.push(analysis.criticalPathDurationMs);
+
       if (analysis.hasFailure) {
         failedTracesCount++;
+        affectedDurations.push(traceDur);
+      } else {
+        healthyDurations.push(traceDur);
       }
+
+      if (analysis.rootServiceName) {
+        rootServices.set(analysis.rootServiceName, (rootServices.get(analysis.rootServiceName) ?? 0) + 1);
+      }
+      if (analysis.originService) {
+        originServices.set(analysis.originService, (originServices.get(analysis.originService) ?? 0) + 1);
+      }
+      retrySpanCount += analysis.retrySpanCount;
+      timeoutPropagationDetected = timeoutPropagationDetected || analysis.timeoutPropagationDetected;
+      clockSkewDetected = clockSkewDetected || analysis.clockSkewDetected;
 
       const filteredIssues = analysis.issues.filter((iss) => {
         if (operationFilter && !iss.operationName.toLowerCase().includes(operationFilter)) {
           return false;
         }
         if (statusFilter === 'errors_only') {
-          return iss.category === 'failed_span';
+          return iss.category === 'failed_span' || iss.category === 'timeout_propagation' || iss.category === 'retry_storm';
         }
         if (statusFilter === 'slow_only') {
           return iss.durationMs >= minDurationMs;
@@ -237,11 +257,13 @@ export async function runTracesIntelligence(
       for (const edge of analysis.edges) {
         const key = `${edge.parent}->${edge.child}`;
         const cur = edgeMap.get(key);
+        const edgeDur = analysis.edgeDurations?.[key] ?? [];
         if (cur) {
           cur.callCount += edge.callCount;
           cur.errorCount += edge.errorCount;
+          cur.durations.push(...edgeDur);
         } else {
-          edgeMap.set(key, { ...edge });
+          edgeMap.set(key, { ...edge, durations: [...edgeDur] });
         }
       }
 
@@ -256,16 +278,31 @@ export async function runTracesIntelligence(
     }
   }
 
-  const sortedDurations = [...durations].sort((a, b) => a - b);
-  const p95DurationMs =
-    sortedDurations.length > 0 ? sortedDurations[Math.min(sortedDurations.length - 1, Math.floor(sortedDurations.length * 0.95))] : null;
-  const maxDurationMs = sortedDurations.length > 0 ? sortedDurations[sortedDurations.length - 1] : null;
+  const p95DurationMs = percentile(allDurations, 0.95);
+  const maxDurationMs = allDurations.length > 0 ? Math.max(...allDurations) : null;
+  const criticalPathDurationMs = percentile(criticalPathDurations, 0.95);
+
+  const healthyMedian = percentile(healthyDurations, 0.5);
+  const affectedMedian = percentile(affectedDurations, 0.5);
+  const slowdownFactor =
+    healthyMedian !== null && healthyMedian > 0 && affectedMedian !== null
+      ? Number((affectedMedian / healthyMedian).toFixed(2))
+      : null;
+
+  const serviceDependencies = Array.from(edgeMap.values())
+    .map((e) => ({
+      parent: e.parent,
+      child: e.child,
+      callCount: e.callCount,
+      errorCount: e.errorCount,
+      p95Ms: percentile(e.durations, 0.95),
+    }))
+    .sort((a, b) => b.errorCount - a.errorCount || b.callCount - a.callCount);
 
   const serviceStats = Array.from(serviceAgg.entries())
     .map(([svcName, stats]) => {
-      const sorted = [...stats.durations].sort((a, b) => a - b);
-      const p95Ms = sorted.length > 0 ? Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))].toFixed(2)) : 0;
-      const maxMs = sorted.length > 0 ? Number(sorted[sorted.length - 1].toFixed(2)) : 0;
+      const p95Ms = percentile(stats.durations, 0.95) ?? 0;
+      const maxMs = stats.durations.length > 0 ? Number(Math.max(...stats.durations).toFixed(2)) : 0;
       return {
         serviceName: svcName,
         spanCount: stats.durations.length,
@@ -276,15 +313,83 @@ export async function runTracesIntelligence(
     })
     .sort((a, b) => b.errorCount - a.errorCount || b.p95Ms - a.p95Ms);
 
+  const rootServiceName = Array.from(rootServices.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const originService = Array.from(originServices.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+
+  const sortedIssues = spanIssues.sort((a, b) => b.durationMs - a.durationMs).slice(0, 50);
+  const topBottleneck = sortedIssues[0];
+  const upstreamServices = Array.from(
+    new Set(serviceDependencies.filter((d) => d.child === originService).map((d) => d.parent))
+  );
+
+  const diagnosticAnswers: Array<{ question: string; answer: string }> = [
+    {
+      question: 'Which service received the original request?',
+      answer: rootServiceName ?? 'Not identifiable (no root span returned)',
+    },
+    {
+      question: 'Which service or dependency first exhibited abnormal behavior?',
+      answer: originService ?? 'No definitive fault origin identified in sampled spans',
+    },
+    {
+      question: 'Which span consumed the most critical-path time?',
+      answer: topBottleneck
+        ? `${topBottleneck.serviceName}::${topBottleneck.operationName} (${topBottleneck.durationMs}ms)`
+        : 'None above threshold',
+    },
+    {
+      question: 'Which dependency failed?',
+      answer:
+        serviceDependencies
+          .filter((d) => d.errorCount > 0)
+          .map((d) => `${d.child} (${d.errorCount} failed calls)`)
+          .join(', ') || 'No failing child dependency spans observed',
+    },
+    {
+      question: 'Which upstream services were affected?',
+      answer: upstreamServices.length > 0 ? upstreamServices.join(', ') : 'None observed',
+    },
+    {
+      question: 'Was failure caused by latency, errors, retries, or resource exhaustion?',
+      answer: [
+        failedTracesCount > 0 ? `${failedTracesCount} trace(s) errored` : null,
+        timeoutPropagationDetected ? 'timeout propagation observed' : null,
+        retrySpanCount > 0 ? `${retrySpanCount} retry bursts detected` : null,
+        slowdownFactor ? `affected traces ${slowdownFactor}x slower than healthy baseline` : null,
+      ]
+        .filter(Boolean)
+        .join('; ') || 'Latency without explicit span errors',
+    },
+    {
+      question: 'Is the observed failure origin or downstream symptom?',
+      answer:
+        originService && rootServiceName && originService !== rootServiceName
+          ? `Upstream failure on ${rootServiceName} appears to be a symptom propagating from ${originService}.`
+          : originService
+            ? `${originService} appears to be the fault origin.`
+            : 'Insufficient trace depth to isolate origin vs symptom.',
+    },
+    {
+      question: 'What supporting logs & metrics should be inspected?',
+      answer: traceIdsToInspect.length > 0 ? `Correlate trace IDs (${traceIdsToInspect.slice(0, 3).map((t) => t.traceID).join(', ')}) in Loki and service RED metrics over ${from}..${to}.` : 'No trace IDs available.',
+    },
+  ];
+
   const correlatedSignals: string[] = [];
   if (failedTracesCount > 0) {
-    correlatedSignals.push(`${failedTracesCount} inspected trace(s) contain error spans; inspect matching Loki error logs over ${from}..${to}.`);
+    correlatedSignals.push(`${failedTracesCount} inspected trace(s) contain error spans; correlate trace IDs with Loki error logs over ${from}..${to}.`);
+  }
+  if (timeoutPropagationDetected) {
+    correlatedSignals.push('Timeout propagation detected from child dependency spans to parent callers.');
+  }
+  if (retrySpanCount > 0) {
+    correlatedSignals.push(`Detected ${retrySpanCount} repeated sibling retry calls amplifying downstream latency.`);
+  }
+  if (clockSkewDetected) {
+    correlatedSignals.push('Clock skew detected between parent and child span start timestamps; critical-path order verified by span hierarchy.');
   }
   if (spanIssues.some((s) => s.category === 'db_bottleneck')) {
     correlatedSignals.push('Database span latency exceeded threshold; correlate with DB connection pool and lock metrics.');
-  }
-  if (spanIssues.some((s) => s.category === 'external_api_delay')) {
-    correlatedSignals.push('External HTTP/RPC dependency latency detected; correlate with upstream availability metrics.');
   }
 
   return {
@@ -294,11 +399,63 @@ export async function runTracesIntelligence(
     failedTracesCount,
     p95DurationMs,
     maxDurationMs,
-    serviceDependencies: Array.from(edgeMap.values()).sort((a, b) => b.callCount - a.callCount),
+    criticalPathDurationMs,
+    rootServiceName,
+    originService,
+    retrySpanCount,
+    timeoutPropagationDetected,
+    clockSkewDetected,
+    baselineComparison: {
+      healthyTraceCount: healthyDurations.length,
+      healthyMedianDurationMs: healthyMedian,
+      affectedMedianDurationMs: affectedMedian,
+      slowdownFactor,
+    },
+    traceIds: traceIdsToInspect.slice(0, 20).map((t) => t.traceID),
+    diagnosticAnswers,
+    serviceDependencies,
     serviceStats,
-    spanIssues: spanIssues.sort((a, b) => b.durationMs - a.durationMs).slice(0, 50),
+    spanIssues: sortedIssues,
     correlatedSignals,
   };
+}
+
+interface NormalizedSpan {
+  spanId: string;
+  parentSpanId: string;
+  serviceName: string;
+  opName: string;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  isError: boolean;
+  statusCode: string;
+  errorMessage?: string;
+  isDb: boolean;
+  isExternal: boolean;
+}
+
+function mergeTimeIntervalsMs(spans: NormalizedSpan[]): number {
+  const valid = spans
+    .filter((s) => s.startMs > 0 && s.endMs >= s.startMs)
+    .sort((a, b) => a.startMs - b.startMs);
+  if (valid.length === 0) {
+    return spans.length > 0 ? Math.max(...spans.map((s) => s.durationMs)) : 0;
+  }
+  let mergedMs = 0;
+  let curStart = valid[0].startMs;
+  let curEnd = valid[0].endMs;
+  for (let i = 1; i < valid.length; i++) {
+    if (valid[i].startMs <= curEnd) {
+      curEnd = Math.max(curEnd, valid[i].endMs);
+    } else {
+      mergedMs += curEnd - curStart;
+      curStart = valid[i].startMs;
+      curEnd = valid[i].endMs;
+    }
+  }
+  mergedMs += curEnd - curStart;
+  return Number(mergedMs.toFixed(2));
 }
 
 export function analyzeTempoTraceDetail(
@@ -307,23 +464,19 @@ export function analyzeTempoTraceDetail(
   minSlowMs = 500
 ): {
   hasFailure: boolean;
+  criticalPathDurationMs: number;
+  rootServiceName?: string;
+  originService?: string;
+  retrySpanCount: number;
+  timeoutPropagationDetected: boolean;
+  clockSkewDetected: boolean;
   issues: TraceSpanIssue[];
   edges: Array<{ parent: string; child: string; callCount: number; errorCount: number }>;
+  edgeDurations: Record<string, number[]>;
   serviceMetrics: Array<{ serviceName: string; durations: number[]; errorCount: number }>;
 } {
-  const spanServiceMap = new Map<string, string>();
-  const flatSpans: Array<{
-    spanId: string;
-    parentSpanId: string;
-    serviceName: string;
-    opName: string;
-    durationMs: number;
-    isError: boolean;
-    statusCode: string;
-    errorMessage?: string;
-    isDb: boolean;
-    isExternal: boolean;
-  }> = [];
+  const spanMap = new Map<string, NormalizedSpan>();
+  const flatSpans: NormalizedSpan[] = [];
 
   const resourceContainers = detail.batches ?? detail.resourceSpans ?? [];
   for (const batch of resourceContainers) {
@@ -335,6 +488,8 @@ export function analyzeTempoTraceDetail(
         const spanId = sp.spanId || '';
         const startNs = Number(sp.startTimeUnixNano || 0);
         const endNs = Number(sp.endTimeUnixNano || 0);
+        const startMs = startNs > 0 ? startNs / 1e6 : 0;
+        const endMs = endNs > startNs ? endNs / 1e6 : startMs;
         const durationMs = endNs > startNs ? Number(((endNs - startNs) / 1e6).toFixed(2)) : 0;
 
         const statusCodeRaw = sp.status?.code;
@@ -351,26 +506,28 @@ export function analyzeTempoTraceDetail(
         const isDb = attrs.some((a) => a.key === 'db.system' || a.key === 'db.statement');
         const isExternal = attrs.some((a) => a.key === 'http.url' || a.key === 'rpc.service' || a.key === 'peer.service');
 
-        if (spanId) {
-          spanServiceMap.set(spanId, serviceName);
-        }
-        flatSpans.push({
+        const norm: NormalizedSpan = {
           spanId,
           parentSpanId: sp.parentSpanId || '',
           serviceName,
           opName: sp.name || 'unnamed-span',
+          startMs,
+          endMs,
           durationMs,
           isError,
           statusCode: isError ? 'ERROR' : 'OK',
           errorMessage: sp.status?.message,
           isDb,
           isExternal,
-        });
+        };
+        if (spanId) {
+          spanMap.set(spanId, norm);
+        }
+        flatSpans.push(norm);
       }
     }
   }
 
-  // Jaeger format support
   if (flatSpans.length === 0 && Array.isArray(detail.data)) {
     for (const jTrace of detail.data) {
       const processes = jTrace.processes ?? {};
@@ -379,48 +536,84 @@ export function analyzeTempoTraceDetail(
         const parentRef = jSpan.references?.find((r) => r.refType === 'CHILD_OF');
         const serviceName = (jSpan.processID && processes[jSpan.processID]?.serviceName) || 'unknown-service';
         const durationMs = Number(((jSpan.duration ?? 0) / 1000).toFixed(2));
+        const startMs = jSpan.startTime ? jSpan.startTime / 1000 : 0;
+        const endMs = startMs + durationMs;
         const tags = jSpan.tags ?? [];
         const isError = tags.some((t) => t.key === 'error' && Boolean(t.value));
         const isDb = tags.some((t) => t.key === 'db.system' || t.key === 'db.statement' || t.key === 'db.type');
         const isExternal = tags.some((t) => t.key === 'http.url' || t.key === 'peer.service');
 
-        if (spanId) {
-          spanServiceMap.set(spanId, serviceName);
-        }
-        flatSpans.push({
+        const norm: NormalizedSpan = {
           spanId,
           parentSpanId: parentRef?.spanID || '',
           serviceName,
           opName: jSpan.operationName || 'unnamed-span',
+          startMs,
+          endMs,
           durationMs,
           isError,
           statusCode: isError ? 'ERROR' : 'OK',
           isDb,
           isExternal,
-        });
+        };
+        if (spanId) {
+          spanMap.set(spanId, norm);
+        }
+        flatSpans.push(norm);
       }
     }
   }
 
   let hasFailure = false;
+  let retrySpanCount = 0;
+  let timeoutPropagationDetected = false;
+  let clockSkewDetected = false;
   const issues: TraceSpanIssue[] = [];
-  const edgeCounter = new Map<string, { parent: string; child: string; callCount: number; errorCount: number }>();
+  const edgeCounter = new Map<string, { parent: string; child: string; callCount: number; errorCount: number; durations: number[] }>();
   const serviceAgg = new Map<string, { durations: number[]; errorCount: number }>();
+
+  // Detect retry bursts: >= 3 spans under same parent+operation
+  const siblingRetryCounts = new Map<string, number>();
+  for (const s of flatSpans) {
+    if (s.parentSpanId) {
+      const k = `${s.parentSpanId}::${s.serviceName}::${s.opName}`;
+      siblingRetryCounts.set(k, (siblingRetryCounts.get(k) ?? 0) + 1);
+    }
+  }
+
+  // Track which failing spans have failing child spans (so leaf failing spans are fault origin candidates)
+  const parentsWithFailingChild = new Set<string>();
+  for (const s of flatSpans) {
+    if (s.isError && s.parentSpanId) {
+      parentsWithFailingChild.add(s.parentSpanId);
+    }
+  }
+
+  const rootSpan = flatSpans.find((s) => !s.parentSpanId) ?? [...flatSpans].sort((a, b) => a.startMs - b.startMs)[0];
+  let originCandidate: NormalizedSpan | undefined;
 
   for (const s of flatSpans) {
     const svcStat = serviceAgg.get(s.serviceName) ?? { durations: [], errorCount: 0 };
     svcStat.durations.push(s.durationMs);
     if (s.isError) {
       svcStat.errorCount += 1;
+      hasFailure = true;
     }
     serviceAgg.set(s.serviceName, svcStat);
 
-    if (s.parentSpanId && spanServiceMap.has(s.parentSpanId)) {
-      const parentSvc = spanServiceMap.get(s.parentSpanId)!;
-      if (parentSvc !== s.serviceName) {
-        const key = `${parentSvc}->${s.serviceName}`;
-        const cur = edgeCounter.get(key) ?? { parent: parentSvc, child: s.serviceName, callCount: 0, errorCount: 0 };
+    const parent = s.parentSpanId ? spanMap.get(s.parentSpanId) : undefined;
+    if (parent) {
+      if (parent.startMs > 0 && s.startMs > 0 && s.startMs < parent.startMs - 1) {
+        clockSkewDetected = true;
+      }
+      if (parent.isError && s.isError && /timeout|deadline exceeded/i.test(`${s.errorMessage ?? ''} ${parent.errorMessage ?? ''}`)) {
+        timeoutPropagationDetected = true;
+      }
+      if (parent.serviceName !== s.serviceName) {
+        const key = `${parent.serviceName}->${s.serviceName}`;
+        const cur = edgeCounter.get(key) ?? { parent: parent.serviceName, child: s.serviceName, callCount: 0, errorCount: 0, durations: [] };
         cur.callCount += 1;
+        cur.durations.push(s.durationMs);
         if (s.isError) {
           cur.errorCount += 1;
         }
@@ -428,38 +621,76 @@ export function analyzeTempoTraceDetail(
       }
     }
 
-    if (s.isError) {
-      hasFailure = true;
+    const retryKey = s.parentSpanId ? `${s.parentSpanId}::${s.serviceName}::${s.opName}` : '';
+    const isRetrySuspected = Boolean(retryKey && (siblingRetryCounts.get(retryKey) ?? 0) >= 3);
+    if (isRetrySuspected) {
+      retrySpanCount += 1;
     }
 
-    if (s.isError || s.durationMs >= minSlowMs) {
+    const isOriginCandidate = s.isError && !parentsWithFailingChild.has(s.spanId);
+    if (isOriginCandidate && (!originCandidate || s.durationMs > originCandidate.durationMs)) {
+      originCandidate = s;
+    }
+
+    if (s.isError || s.durationMs >= minSlowMs || isRetrySuspected) {
+      const category: TraceSpanIssue['category'] =
+        parent?.isError && s.isError && /timeout|deadline/i.test(`${s.errorMessage ?? ''} ${parent.errorMessage ?? ''}`)
+          ? 'timeout_propagation'
+          : isRetrySuspected
+            ? 'retry_storm'
+            : s.isError
+              ? 'failed_span'
+              : s.isDb
+                ? 'db_bottleneck'
+                : s.isExternal
+                  ? 'external_api_delay'
+                  : 'slow_span';
+
       issues.push({
         traceId,
         spanId: s.spanId,
+        parentSpanId: s.parentSpanId || undefined,
         serviceName: s.serviceName,
         operationName: s.opName,
         durationMs: s.durationMs,
         statusCode: s.statusCode,
         errorMessage: s.errorMessage,
-        category: s.isError
-          ? 'failed_span'
-          : s.isDb
-            ? 'db_bottleneck'
-            : s.isExternal
-              ? 'external_api_delay'
-              : 'slow_span',
+        isRetrySuspected,
+        isOriginCandidate,
+        category,
       });
     }
   }
 
   return {
     hasFailure,
+    criticalPathDurationMs: mergeTimeIntervalsMs(flatSpans),
+    rootServiceName: rootSpan?.serviceName,
+    originService: originCandidate?.serviceName ?? issues.find((i) => i.category === 'db_bottleneck' || i.category === 'failed_span')?.serviceName,
+    retrySpanCount,
+    timeoutPropagationDetected,
+    clockSkewDetected,
     issues,
-    edges: Array.from(edgeCounter.values()),
+    edges: Array.from(edgeCounter.values()).map(({ parent, child, callCount, errorCount }) => ({
+      parent,
+      child,
+      callCount,
+      errorCount,
+    })),
+    edgeDurations: Object.fromEntries(Array.from(edgeCounter.entries()).map(([k, v]) => [k, v.durations])),
     serviceMetrics: Array.from(serviceAgg.entries()).map(([serviceName, val]) => ({
       serviceName,
       durations: val.durations,
       errorCount: val.errorCount,
     })),
   };
+}
+
+function percentile(values: number[], pct: number): number | null {
+  if (values.length === 0) {
+    return null;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * pct));
+  return Number(sorted[idx].toFixed(2));
 }

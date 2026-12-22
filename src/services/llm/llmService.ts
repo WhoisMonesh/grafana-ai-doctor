@@ -7,8 +7,10 @@ import {
   LlmAvailabilityStatus,
   PreferredModelTier,
   RedactionPolicy,
+  RootCauseStatus,
   SeverityLevel,
   StructuredDiagnosticOutput,
+  ValidatedAiRcaResponse,
 } from '../../types';
 import { redactTelemetryText, wrapUntrustedTelemetry } from '../../utils/security';
 
@@ -247,7 +249,8 @@ export function streamDiagnosticAnalysis(
 
 export function parseAndValidateDiagnosticOutput(
   rawText: string,
-  generatedBy: 'llm' | 'deterministic_fallback'
+  generatedBy: 'llm' | 'deterministic_fallback',
+  validEvidenceIds?: Set<string>
 ): StructuredDiagnosticOutput {
   const now = new Date().toISOString();
   const tagMatch = rawText.match(/<diagnostic_json>\s*([\s\S]*?)\s*<\/diagnostic_json>/i);
@@ -257,6 +260,44 @@ export function parseAndValidateDiagnosticOutput(
   if (jsonCandidate) {
     try {
       const parsed = JSON.parse(jsonCandidate) as Partial<StructuredDiagnosticOutput>;
+      const verifyEvidenceList = (items: string[]): string[] => {
+        if (!validEvidenceIds || validEvidenceIds.size === 0) {
+          return items;
+        }
+        return items.filter((ev) => {
+          const citedIds = ev.match(/\b(?:MET|LOG|TRC|ANM|COR|ALT)-\d{3}\b/gi) ?? [];
+          // If an item cites explicit evidence IDs, verify EVERY cited ID exists in our collected EvidenceRegistry!
+          return citedIds.length === 0 || citedIds.every((id) => validEvidenceIds.has(id.toUpperCase()));
+        });
+      };
+
+      const rejectedNotes: string[] = [];
+      const hypotheses = Array.isArray(parsed.rootCauseHypotheses)
+        ? parsed.rootCauseHypotheses.map((h, idx) => {
+            const rawSup = toStringArray(h.supportingEvidence);
+            const verifiedSup = verifyEvidenceList(rawSup);
+            if (verifiedSup.length < rawSup.length) {
+              rejectedNotes.push(
+                `Hypothesis #${idx + 1} cited ${rawSup.length - verifiedSup.length} unverified evidence ID(s) that were rejected.`
+              );
+            }
+            return {
+              rank: typeof h.rank === 'number' ? h.rank : idx + 1,
+              statement: h.statement || '',
+              confidence: verifiedSup.length === 0 && rawSup.length > 0 ? 'low' : normalizeConfidence(h.confidence),
+              supportingEvidence: verifiedSup,
+              contradictingOrMissingEvidence: [
+                ...toStringArray(h.contradictingOrMissingEvidence),
+                ...(verifiedSup.length < rawSup.length ? ['Rejected unverified evidence references absent from telemetry registry.'] : []),
+              ],
+            };
+          })
+        : [];
+
+      const rawConfirmed = toStringArray(parsed.confirmedObservations);
+      const verifiedConfirmed = verifyEvidenceList(rawConfirmed);
+      const unknownInfo = [...toStringArray(parsed.unknownInformation), ...rejectedNotes];
+
       return {
         executiveSummary:
           typeof parsed.executiveSummary === 'string' && parsed.executiveSummary.trim()
@@ -264,10 +305,10 @@ export function parseAndValidateDiagnosticOutput(
             : extractNarrativeSummary(rawText),
         overallSeverity: normalizeSeverity(parsed.overallSeverity),
         affectedResources: toStringArray(parsed.affectedResources),
-        confirmedObservations: toStringArray(parsed.confirmedObservations),
+        confirmedObservations: verifiedConfirmed,
         stronglySupportedConclusions: toStringArray(parsed.stronglySupportedConclusions),
         possibleExplanations: toStringArray(parsed.possibleExplanations),
-        unknownInformation: toStringArray(parsed.unknownInformation),
+        unknownInformation: unknownInfo,
         detectedIssues: Array.isArray(parsed.detectedIssues)
           ? parsed.detectedIssues.map((issue, idx) => ({
               id: issue.id || `issue-${idx + 1}`,
@@ -275,21 +316,16 @@ export function parseAndValidateDiagnosticOutput(
               severity: normalizeSeverity(issue.severity),
               affectedComponent: issue.affectedComponent || 'unknown',
               category: issue.category || 'config_issue',
-              evidence: toStringArray(issue.evidence),
+              evidence: verifyEvidenceList(toStringArray(issue.evidence)),
               likelyCause: issue.likelyCause || 'Requires further inspection',
               confidence: normalizeConfidence(issue.confidence),
             }))
           : [],
-        rootCauseHypotheses: Array.isArray(parsed.rootCauseHypotheses)
-          ? parsed.rootCauseHypotheses.map((h, idx) => ({
-              rank: typeof h.rank === 'number' ? h.rank : idx + 1,
-              statement: h.statement || '',
-              confidence: normalizeConfidence(h.confidence),
-              supportingEvidence: toStringArray(h.supportingEvidence),
-              contradictingOrMissingEvidence: toStringArray(h.contradictingOrMissingEvidence),
-            }))
-          : [],
-        confidence: normalizeConfidence(parsed.confidence),
+        rootCauseHypotheses: hypotheses,
+        confidence:
+          rejectedNotes.length > 0 && normalizeConfidence(parsed.confidence) === 'confirmed'
+            ? 'medium'
+            : normalizeConfidence(parsed.confidence),
         operationalImpact:
           typeof parsed.operationalImpact === 'string' ? parsed.operationalImpact : 'Impact could not be determined from available telemetry.',
         recommendedFixes: Array.isArray(parsed.recommendedFixes)
@@ -335,6 +371,107 @@ export function parseAndValidateDiagnosticOutput(
     generatedBy,
     generatedAt: now,
   };
+}
+
+/**
+ * Strictly validates an LLM RCA JSON response against the active EvidenceRegistry IDs.
+ * Rejects ungrounded/fabricated evidence IDs and prevents unverified outputs from claiming `confirmed_observation`.
+ */
+export function validateAiResponseAgainstRegistry(
+  rawJson: unknown,
+  validEvidenceIds: Set<string>
+): ValidatedAiRcaResponse {
+  const obj = (rawJson && typeof rawJson === 'object' ? rawJson : {}) as Record<string, unknown>;
+  const filterIds = (raw: unknown): { kept: string[]; rejected: string[] } => {
+    const arr = toStringArray(raw);
+    const kept: string[] = [];
+    const rejected: string[] = [];
+    for (const id of arr) {
+      const upper = id.trim().toUpperCase();
+      if (validEvidenceIds.has(upper)) {
+        if (!kept.includes(upper)) {
+          kept.push(upper);
+        }
+      } else {
+        rejected.push(id);
+      }
+    }
+    return { kept, rejected };
+  };
+
+  const sup = filterIds(obj.supporting_evidence_ids);
+  const con = filterIds(obj.contradicting_evidence_ids);
+  const rejectedClaims: string[] = toStringArray(obj.rejected_claims);
+  if (sup.rejected.length > 0) {
+    rejectedClaims.push(`Rejected fabricated or unknown supporting evidence IDs: ${sup.rejected.join(', ')}`);
+  }
+  if (con.rejected.length > 0) {
+    rejectedClaims.push(`Rejected unknown contradicting evidence IDs: ${con.rejected.join(', ')}`);
+  }
+
+  let status = normalizeRootCauseStatus(obj.root_cause_status);
+  if (sup.kept.length === 0 && (status === 'confirmed_observation' || status === 'strongly_supported_hypothesis')) {
+    status = validEvidenceIds.size === 0 ? 'insufficient_evidence' : 'possible_hypothesis';
+    rejectedClaims.push('Downgraded root_cause_status because no valid EvidenceRegistry IDs backed the primary claim.');
+  }
+
+  const rawConfidence = normalizeConfidence(obj.confidence_level);
+  const confidence_level: ConfidenceLevel =
+    sup.kept.length === 0 && (rawConfidence === 'confirmed' || rawConfidence === 'high') ? 'low' : rawConfidence;
+
+  const altRaw = Array.isArray(obj.alternative_hypotheses) ? obj.alternative_hypotheses : [];
+  const alternative_hypotheses = altRaw
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+    .map((a) => {
+      const altSup = filterIds(a.supporting_evidence_ids);
+      return {
+        statement: typeof a.statement === 'string' ? a.statement : '',
+        status: altSup.kept.length > 0 ? normalizeRootCauseStatus(a.status) : ('unsupported_hypothesis' as RootCauseStatus),
+        supporting_evidence_ids: altSup.kept,
+        reason: typeof a.reason === 'string' ? a.reason : '',
+      };
+    })
+    .filter((a) => a.statement.trim().length > 0);
+
+  return {
+    incident_summary:
+      typeof obj.incident_summary === 'string' && obj.incident_summary.trim()
+        ? obj.incident_summary
+        : 'Insufficient evidence to summarize incident.',
+    primary_hypothesis:
+      typeof obj.primary_hypothesis === 'string' && obj.primary_hypothesis.trim()
+        ? obj.primary_hypothesis
+        : 'Insufficient evidence to determine root cause.',
+    root_cause_status: status,
+    supporting_evidence_ids: sup.kept,
+    contradicting_evidence_ids: con.kept,
+    rejected_claims: rejectedClaims,
+    alternative_hypotheses,
+    failure_sequence: toStringArray(obj.failure_sequence),
+    affected_services: toStringArray(obj.affected_services),
+    impact: typeof obj.impact === 'string' && obj.impact.trim() ? obj.impact : 'Impact could not be measured from available telemetry.',
+    confidence_level,
+    confidence_explanation:
+      typeof obj.confidence_explanation === 'string' && obj.confidence_explanation.trim()
+        ? obj.confidence_explanation
+        : `${sup.kept.length} verified evidence reference(s); ${rejectedClaims.length} claim(s) rejected.`,
+    missing_information: toStringArray(obj.missing_information),
+    immediate_actions: Array.isArray(obj.immediate_actions) ? (obj.immediate_actions as ValidatedAiRcaResponse['immediate_actions']) : [],
+    long_term_actions: Array.isArray(obj.long_term_actions) ? (obj.long_term_actions as ValidatedAiRcaResponse['long_term_actions']) : [],
+    validation_steps: Array.isArray(obj.validation_steps) ? (obj.validation_steps as ValidatedAiRcaResponse['validation_steps']) : [],
+  };
+}
+
+function normalizeRootCauseStatus(val: unknown): RootCauseStatus {
+  const valid: RootCauseStatus[] = [
+    'confirmed_observation',
+    'strongly_supported_hypothesis',
+    'possible_hypothesis',
+    'unsupported_hypothesis',
+    'unknown',
+    'insufficient_evidence',
+  ];
+  return typeof val === 'string' && valid.includes(val as RootCauseStatus) ? (val as RootCauseStatus) : 'unknown';
 }
 
 function extractNarrativeSummary(raw: string): string {
