@@ -38,7 +38,7 @@ test.describe('Grafana AI Doctor navigation', () => {
       ROUTES.Reports,
     ]) {
       await gotoPage(`/${route}`);
-      await expect(page.locator('h2')).toBeVisible();
+      await expect(page.locator('h1').first()).toBeVisible();
     }
   });
 });
