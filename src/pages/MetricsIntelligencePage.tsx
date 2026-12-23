@@ -14,6 +14,8 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
+import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
+import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import {
   discoverPrometheusMetrics,
   evaluateGoldenSignalsAndSlo,
@@ -29,7 +31,11 @@ import {
   GoldenSignalsSummary,
   MetricsAnalysisResult,
   PanelNumericSeriesStat,
+  StructuredDiagnosticOutput,
 } from '../types';
+import { settingsToRedactionPolicy } from '../utils/security';
+import { DiagnosticResultView } from '../components/DiagnosticResultView';
+import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 const METRIC_DS_TYPES = ['prometheus', 'mimir', 'victoriametrics', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring', 'testdata'];
@@ -39,8 +45,11 @@ interface MetricsIntelligencePageProps {
   settings?: Partial<AppPluginSettings>;
 }
 
-export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = () => {
+export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const redactionPolicy = settingsToRedactionPolicy(settings);
+  const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
+  const { state: streamState, startStream, cancel } = useDiagnosticStream();
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
   const [preloadedMetrics, setPreloadedMetrics] = useState<DiscoveredMetricSummary[]>([]);
@@ -142,12 +151,62 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
       if (res.discoveredMetrics.length > 0) {
         setPreloadedMetrics(res.discoveredMetrics);
       }
+
+      const fallback: StructuredDiagnosticOutput = {
+        executiveSummary: `Metrics Intelligence inspected ${res.discoveredMetricCount} metric(s) on "${ds.name}". ${gs.explanation}`,
+        overallSeverity: gs.status === 'critical' ? 'critical' : gs.status === 'degraded' ? 'high' : 'info',
+        affectedResources: [ds.name, ...res.executedChecks.filter((c) => c.status === 'ok').map((c) => c.label)].slice(0, 8),
+        confirmedObservations: [
+          ...res.executedChecks
+            .filter((c) => c.latestValue !== null)
+            .map((c) => `${c.label}: latest=${c.latestValue} (query: ${c.query})`),
+          ...res.findings,
+        ],
+        stronglySupportedConclusions: res.findings,
+        possibleExplanations: [],
+        unknownInformation: gs.status === 'insufficient_data' ? ['Some Golden Signal HTTP metrics were not discovered on this infrastructure datasource.'] : [],
+        detectedIssues: [],
+        rootCauseHypotheses: [],
+        confidence: res.findings.length > 0 ? 'high' : 'medium',
+        operationalImpact: gs.explanation,
+        recommendedFixes: [],
+        suggestedQueries: res.generatedQueries.slice(0, 6).map((q) => ({
+          label: q.title,
+          datasourceType: ds.type,
+          query: q.query,
+          purpose: q.purpose,
+        })),
+        verificationSteps: [],
+        generatedBy: 'deterministic_fallback',
+        generatedAt: new Date().toISOString(),
+      };
+      const llmReady = Boolean(status.llm?.enabled && status.llm?.ok);
+      startStream(
+        {
+          title: `Metrics Intelligence (${ds.name})`,
+          taskType: 'metrics',
+          evidencePayload: {
+            datasource: { uid: ds.uid, name: ds.name, type: ds.type },
+            timeRange: { from: fromRange, to: toRange },
+            goldenSignals: gs,
+            executedChecks: res.executedChecks,
+            discoveredSample: res.discoveredMetrics.slice(0, 40).map((m) => m.name),
+          },
+          deterministicFindings: res.findings,
+          modelTier: settings?.preferredModel ?? 'base',
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
+          redactionPolicy,
+        },
+        fallback,
+        llmReady
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Metrics intelligence scan failed.');
     } finally {
       setRunning(false);
     }
-  }, [datasources, fromRange, selectedUid, sloTarget, toRange]);
+  }, [datasources, fromRange, redactionPolicy, selectedUid, settings, sloTarget, startStream, status.llm, toRange]);
 
   const evaluateAdhoc = async () => {
     const ds = datasources.find((d) => d.uid === selectedUid);
@@ -181,14 +240,16 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
   });
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Discover metrics across cloud & on-prem servers (node/windows/OTel), inspect Golden Signals & SLO burn rate, and evaluate queries"
+    >
       <div className={s.pageContainer} data-testid="metrics-intelligence-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Metrics Intelligence</h2>
-          <span className={s.muted}>
-            Discover metrics, inspect filesystem/CPU/memory/HTTP health checks, filter by signal category, and evaluate ad-hoc queries
-          </span>
-        </div>
+        <LlmStatusBanner
+          loading={status.loading}
+          llm={status.llm}
+          mcp={status.mcp}
+          redactionPolicy={redactionPolicy}
+        />
 
         <div className={s.card}>
           <InlineFieldRow>
@@ -236,8 +297,13 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
               <Input width={10} value={sloTarget} onChange={(e) => setSloTarget(e.currentTarget.value)} />
             </InlineField>
             <Button icon="chart-line" onClick={() => void analyzeMetrics()} disabled={!selectedUid || running}>
-              {running ? 'Discovering & Checking...' : 'Discover & Analyze Metrics'}
+              {running ? 'Discovering & Checking...' : 'Analyze + AI Metrics'}
             </Button>
+            {streamState.status === 'streaming' && (
+              <Button variant="destructive" icon="times" onClick={cancel}>
+                Cancel Stream
+              </Button>
+            )}
             {selectedUid && (
               <LinkButton
                 icon="link"
@@ -305,6 +371,10 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
               <div className={s.statCard}>
                 <span className={s.muted}>Error Rate (5xx)</span>
                 <span className={s.statValue}>{goldenSignals.errorRatePercent !== null ? `${goldenSignals.errorRatePercent.toFixed(2)}%` : 'Unavailable'}</span>
+              </div>
+              <div className={s.statCard}>
+                <span className={s.muted}>Saturation (Peak)</span>
+                <span className={s.statValue}>{goldenSignals.saturationPercent !== null ? `${goldenSignals.saturationPercent.toFixed(2)}%` : 'Unavailable'}</span>
               </div>
               <div className={s.statCard}>
                 <span className={s.muted}>Error Budget Remaining</span>
@@ -468,6 +538,17 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
                 ))}
               </Stack>
             </div>
+
+            <DiagnosticResultView
+              streamProgress={streamState}
+              llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
+              redactionPolicy={redactionPolicy}
+              modelTier={settings?.preferredModel ?? 'base'}
+              reportMeta={{
+                title: `Metrics Intelligence: ${result.datasourceName}`,
+                timeRange: { from: fromRange, to: toRange },
+              }}
+            />
           </>
         )}
       </div>

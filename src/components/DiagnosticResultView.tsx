@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Alert, Button, Stack, useStyles2 } from '@grafana/ui';
 import { LlmStreamProgress, PreferredModelTier, RedactionPolicy, StructuredDiagnosticOutput } from '../types';
 import { getDoctorSharedStyles } from '../styles/theme';
+import { PrintableReportMeta, printStructuredDiagnosis } from '../features/incident-management/reportExporter';
 import { generateGrafanaAlertRuleYaml } from '../utils/alertRuleHelper';
 import { FollowUpCopilot } from './FollowUpCopilot';
 import { ActionCategoryBadge, ConfidenceBadge, SeverityBadge } from './SeverityBadge';
@@ -15,6 +16,7 @@ interface DiagnosticResultViewProps {
   llmAvailable?: boolean;
   redactionPolicy?: RedactionPolicy;
   modelTier?: PreferredModelTier;
+  reportMeta?: PrintableReportMeta;
 }
 
 export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
@@ -26,6 +28,7 @@ export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
   llmAvailable = false,
   redactionPolicy,
   modelTier = 'base',
+  reportMeta,
 }) => {
   const s = useStyles2(getDoctorSharedStyles);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -79,11 +82,20 @@ export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
                 <h4 style={{ margin: 0 }}>Executive Summary</h4>
                 <span className={s.muted}>
                   Source: {output.generatedBy === 'llm' ? 'Grafana LLM App + Deterministic Verification' : 'Deterministic Engine Only'}
+                  {streamProgress?.tokensEstimated ? ` · Estimated prompt tokens: ~${streamProgress.tokensEstimated}` : ''}
                 </span>
               </div>
               <Stack direction="row" gap={1} alignItems="center" wrap="wrap">
                 <SeverityBadge severity={output.overallSeverity} />
                 <ConfidenceBadge confidence={output.confidence} />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="document-info"
+                  onClick={() => printStructuredDiagnosis(output, reportMeta)}
+                >
+                  PDF / Print
+                </Button>
                 {onSaveReport && (
                   <Button size="sm" icon="save" onClick={onSaveReport} disabled={savingReport}>
                     {savingReport ? 'Saving...' : 'Save Incident Report'}
@@ -100,6 +112,14 @@ export const DiagnosticResultView: React.FC<DiagnosticResultViewProps> = ({
             <div className={s.muted}>
               <strong>Operational Impact:</strong> {output.operationalImpact}
             </div>
+            {output.rawNarrative && output.rawNarrative.trim() && output.rawNarrative.trim() !== output.executiveSummary.trim() && (
+              <details style={{ marginTop: 10 }} open={output.unknownInformation.some((u) => u.includes('raw narrative preserved'))}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600 }}>AI Streamed Narrative</summary>
+                <pre className={s.codeBox} style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}>
+                  {output.rawNarrative.trim()}
+                </pre>
+              </details>
+            )}
           </div>
 
           <div className={s.grid2}>

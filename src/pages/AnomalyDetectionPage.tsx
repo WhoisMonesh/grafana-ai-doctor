@@ -213,8 +213,8 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
           evidencePayload: { target: labelTitle, config: cfg, window: `${fromRange}..${toRange}`, anomalies: found.slice(0, 30) },
           deterministicFindings: fallback,
           modelTier: settings?.preferredModel ?? 'base',
-          timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 10000,
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
           redactionPolicy,
         },
         fallback,
@@ -275,14 +275,10 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
   });
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Detect MAD & Z-score spikes/drops, baseline shifts, flatline saturation (e.g. 100% disk), and missing telemetry on dashboards or custom queries"
+    >
       <div className={s.pageContainer} data-testid="anomaly-detection-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Statistical Anomaly Detection</h2>
-          <span className={s.muted}>
-            Detect MAD & Z-score spikes/drops, baseline shifts, flatline saturation (e.g. 100% disk), and missing telemetry on dashboards or custom queries
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}
@@ -500,10 +496,12 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
                         </LinkButton>
                       )}
                     </Stack>
-                    <div style={{ marginTop: 4 }}>
-                      <code>{a.seriesName}</code>
+                    <div style={{ marginTop: 4, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                      <code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere', display: 'block' }}>
+                        {a.seriesName}
+                      </code>
                     </div>
-                    <div className={s.muted} style={{ marginTop: 2 }}>
+                    <div className={s.muted} style={{ marginTop: 2, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                       {a.evidence}
                     </div>
                   </div>

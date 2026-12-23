@@ -7,6 +7,10 @@ import { redactTelemetryText } from '../../utils/security';
 
 export type LogFocusPreset = 'errors' | 'all' | 'crashes_oom' | 'disk_io' | 'timeouts_db' | 'auth';
 
+export function isOpenSearchLike(datasourceType?: string): boolean {
+  return Boolean(datasourceType && /opensearch|elastic/i.test(datasourceType));
+}
+
 export interface LogQueryBuilderParams {
   labelName?: string;
   labelValue?: string;
@@ -62,6 +66,117 @@ export async function discoverLokiLabelValues(
   } catch {
     return [];
   }
+}
+
+const openSearchKeywordFieldsCache = new Map<string, Set<string>>();
+
+function collectMappingFields(
+  props: unknown,
+  prefix = '',
+  out = new Set<string>(),
+  keywordRequired = new Set<string>()
+): string[] {
+  if (!props || typeof props !== 'object') {
+    return Array.from(out);
+  }
+  for (const [k, v] of Object.entries(props as Record<string, unknown>)) {
+    const full = prefix ? `${prefix}.${k}` : k;
+    const obj = v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
+    if (obj && obj.properties) {
+      collectMappingFields(obj.properties, full, out, keywordRequired);
+    } else if (!k.startsWith('_')) {
+      out.add(full);
+      const subFields = obj?.fields && typeof obj.fields === 'object' ? (obj.fields as Record<string, unknown>) : null;
+      if (obj?.type === 'text' && subFields && 'keyword' in subFields) {
+        keywordRequired.add(full);
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+export async function discoverOpenSearchFields(datasourceUid: string): Promise<string[]> {
+  try {
+    const resp = await getBackendSrv().get<Record<string, { mappings?: { properties?: unknown } }>>(
+      `/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/_mapping`
+    );
+    const fields = new Set<string>();
+    const kwSet = new Set<string>();
+    for (const indexMeta of Object.values(resp ?? {})) {
+      for (const f of collectMappingFields(indexMeta?.mappings?.properties, '', new Set<string>(), kwSet)) {
+        fields.add(f);
+      }
+    }
+    if (kwSet.size > 0) {
+      openSearchKeywordFieldsCache.set(datasourceUid, kwSet);
+    }
+    return Array.from(fields).filter((f) => !/@timestamp|body|message|log|raw/i.test(f)).slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+export async function discoverOpenSearchFieldValues(datasourceUid: string, fieldName: string): Promise<string[]> {
+  if (!fieldName) {
+    return [];
+  }
+  const kwCache = openSearchKeywordFieldsCache.get(datasourceUid);
+  const preferKeywordFirst =
+    Boolean(kwCache?.has(fieldName)) ||
+    /^(?:Attributes|Resource)\./i.test(fieldName) ||
+    fieldName === 'SeverityText';
+  const candidates = fieldName.endsWith('.keyword')
+    ? [fieldName]
+    : preferKeywordFirst
+      ? [`${fieldName}.keyword`, fieldName]
+      : [fieldName, `${fieldName}.keyword`];
+
+  for (const aggField of candidates) {
+    try {
+      const resp = await getBackendSrv().post<{
+        aggregations?: { vals?: { buckets?: Array<{ key?: unknown }> } };
+      }>(`/api/datasources/proxy/uid/${encodeURIComponent(datasourceUid)}/_search`, {
+        size: 0,
+        aggs: {
+          vals: {
+            terms: { field: aggField, size: 60 },
+          },
+        },
+      });
+      const buckets = resp?.aggregations?.vals?.buckets ?? [];
+      if (buckets.length > 0) {
+        return buckets.map((b) => String(b.key ?? '')).filter(Boolean);
+      }
+    } catch {
+      // Try fallback subfield cleanly
+    }
+  }
+  return [];
+}
+
+export async function discoverLogLabelsForDatasource(
+  datasourceUid: string,
+  datasourceType: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<string[]> {
+  if (isOpenSearchLike(datasourceType)) {
+    return discoverOpenSearchFields(datasourceUid);
+  }
+  return discoverLokiLabels(datasourceUid, from, to);
+}
+
+export async function discoverLogLabelValuesForDatasource(
+  datasourceUid: string,
+  datasourceType: string,
+  labelOrField: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<string[]> {
+  if (isOpenSearchLike(datasourceType)) {
+    return discoverOpenSearchFieldValues(datasourceUid, labelOrField);
+  }
+  return discoverLokiLabelValues(datasourceUid, labelOrField, from, to);
 }
 
 export function buildLogqlFromFilters(p: LogQueryBuilderParams): string {
@@ -123,6 +238,46 @@ export function buildLogqlFromFilters(p: LogQueryBuilderParams): string {
   return expr;
 }
 
+export function buildLuceneQueryFromFilters(p: LogQueryBuilderParams): string {
+  const clauses: string[] = [];
+  if (p.labelName && p.labelValue) {
+    clauses.push(`${p.labelName}:"${p.labelValue.replace(/"/g, '\\"')}"`);
+  }
+  if (p.secondaryLabelName && p.secondaryLabelValue) {
+    clauses.push(`${p.secondaryLabelName}:"${p.secondaryLabelValue.replace(/"/g, '\\"')}"`);
+  }
+
+  const presetLucene: Record<LogFocusPreset, string | null> = {
+    all: null,
+    errors: '(SeverityText:(ERROR OR FATAL OR CRITICAL OR WARN) OR severityText:(ERROR OR FATAL OR CRITICAL OR WARN) OR level:(error OR fatal OR critical OR warn) OR error OR exception OR fail OR timeout)',
+    crashes_oom: '("out of memory" OR oomkill OR panic OR segfault OR crashloop OR fatal)',
+    disk_io: '("no space left" OR enospc OR "disk full" OR "disk space critical" OR "read-only file system" OR write_buffer_stalled)',
+    timeouts_db: '(timeout OR "timed out" OR "deadline exceeded" OR "connection refused" OR deadlock OR "too many connections" OR pool OR sqlstate)',
+    auth: '(unauthorized OR forbidden OR "authentication failed" OR "invalid token" OR 401 OR 403)',
+  };
+
+  const preset = presetLucene[p.focusPreset ?? 'errors'];
+  if (preset) {
+    clauses.push(preset);
+  }
+  const inc = (p.includeText || '').trim();
+  if (inc) {
+    clauses.push(p.useRegex ? `/${inc.replace(/\//g, '\\/')}/` : `"${inc.replace(/"/g, '\\"')}"`);
+  }
+  const exc = (p.excludeText || '').trim();
+  if (exc) {
+    clauses.push(`NOT "${exc.replace(/"/g, '\\"')}"`);
+  }
+  return clauses.length > 0 ? clauses.join(' AND ') : '*';
+}
+
+export function buildLogQueryForDatasource(datasourceType: string | undefined, p: LogQueryBuilderParams): string {
+  if (isOpenSearchLike(datasourceType)) {
+    return buildLuceneQueryFromFilters(p);
+  }
+  return buildLogqlFromFilters(p);
+}
+
 export interface RunLogsOptions {
   maxLines?: number;
   datasourceType?: string;
@@ -140,20 +295,34 @@ export async function runLogsIntelligence(
   options: RunLogsOptions = {}
 ): Promise<LogsAnalysisResult> {
   const dsType = options.datasourceType || 'loki';
+  const isOs = isOpenSearchLike(dsType);
   const maxLines = Math.max(200, Math.min(5000, options.maxLines ?? 1000));
   let safeQuery = logqlQuery.trim();
 
-  if (!safeQuery || /^\{job=~"\.\+"\}$/.test(safeQuery)) {
-    const labels = dsType.toLowerCase().includes('loki') ? await discoverLokiLabels(datasourceUid, from, to) : [];
-    if (labels.length > 0 && !labels.includes('job')) {
-      safeQuery = buildLogqlFromFilters({ fallbackLabels: labels, focusPreset: 'errors' });
-    } else if (!safeQuery) {
-      safeQuery = buildLogqlFromFilters({ fallbackLabels: labels, focusPreset: 'errors' });
-    }
+  if (isOs && /^\{[^}]*\}/.test(safeQuery)) {
+    // Translate accidental LogQL selector into valid OpenSearch Lucene wildcard/service filter
+    const svcMatch = safeQuery.match(/(?:service_name|service|app|job)="([^"]+)"/);
+    safeQuery = buildLuceneQueryFromFilters({
+      labelName: svcMatch ? 'resource.service.name' : undefined,
+      labelValue: svcMatch?.[1],
+      focusPreset: 'errors',
+    });
+  } else if (!safeQuery || /^\{job=~"\.\+"\}$/.test(safeQuery)) {
+    const labels = await discoverLogLabelsForDatasource(datasourceUid, dsType, from, to);
+    safeQuery = buildLogQueryForDatasource(dsType, { fallbackLabels: labels, focusPreset: 'errors' });
   }
 
+  const targetPayload = isOs
+    ? {
+        query: safeQuery,
+        queryType: 'lucene',
+        timeField: '@timestamp',
+        metrics: [{ id: '1', type: 'logs', settings: { limit: String(maxLines) } }],
+      }
+    : { expr: safeQuery, maxLines, queryType: 'range' };
+
   let outcome = await executePanelQueries(
-    [{ refId: 'A', datasourceUid, datasourceType: dsType, rawExpr: safeQuery, rawTarget: { expr: safeQuery, maxLines, queryType: 'range' } }],
+    [{ refId: 'A', datasourceUid, datasourceType: dsType, rawExpr: safeQuery, rawTarget: targetPayload }],
     datasourceUid,
     from,
     to,
@@ -161,11 +330,27 @@ export async function runLogsIntelligence(
     { maxLines, signal: options.signal }
   );
 
-  if (outcome.status === 'empty' && /(\|\=|\|\~)/.test(safeQuery) && !logqlQuery.trim().startsWith('__no_retry')) {
-    const selectorOnly = safeQuery.split(/\s*(?:\|\=|\|\~|\!\=|\!\~)/)[0]?.trim();
-    if (selectorOnly && selectorOnly !== safeQuery) {
+  if (outcome.status === 'empty' && !logqlQuery.trim().startsWith('__no_retry')) {
+    const simplified = isOs
+      ? safeQuery.includes(' AND ')
+        ? safeQuery.split(' AND ')[0].trim()
+        : safeQuery !== '*'
+          ? '*'
+          : ''
+      : /(\|\=|\|\~)/.test(safeQuery)
+        ? safeQuery.split(/\s*(?:\|\=|\|\~|\!\=|\!\~)/)[0]?.trim() || ''
+        : '';
+    if (simplified && simplified !== safeQuery) {
+      const retryTarget = isOs
+        ? {
+            query: simplified,
+            queryType: 'lucene',
+            timeField: '@timestamp',
+            metrics: [{ id: '1', type: 'logs', settings: { limit: String(maxLines) } }],
+          }
+        : { expr: simplified, maxLines, queryType: 'range' };
       const retryOutcome = await executePanelQueries(
-        [{ refId: 'A', datasourceUid, datasourceType: dsType, rawExpr: selectorOnly, rawTarget: { expr: selectorOnly, maxLines, queryType: 'range' } }],
+        [{ refId: 'A', datasourceUid, datasourceType: dsType, rawExpr: simplified, rawTarget: retryTarget }],
         datasourceUid,
         from,
         to,
@@ -174,7 +359,7 @@ export async function runLogsIntelligence(
       );
       if (retryOutcome.frames.length > 0 && retryOutcome.summary.totalRows > 0) {
         outcome = retryOutcome;
-        safeQuery = selectorOnly;
+        safeQuery = simplified;
       }
     }
   }
@@ -186,13 +371,21 @@ export async function runLogsIntelligence(
   // Optional equal-duration baseline window comparison (best-effort)
   let baselineResult: LogsAnalysisResult | null = null;
   if (options.includeBaselineComparison !== false && !options.signal?.aborted) {
+    const baseTargetPayload = isOs
+      ? {
+          query: safeQuery,
+          queryType: 'lucene',
+          timeField: '@timestamp',
+          metrics: [{ id: '1', type: 'logs', settings: { limit: String(Math.min(500, maxLines)) } }],
+        }
+      : { expr: safeQuery, maxLines: Math.min(500, maxLines), queryType: 'range' };
     try {
       const { fromMs, toMs } = resolveTimeRangeMs(from, to);
       const spanMs = Math.min(6 * 3_600_000, Math.max(60_000, toMs - fromMs));
       const baseFrom = String(fromMs - spanMs);
       const baseTo = String(fromMs);
       const baseOutcome = await executePanelQueries(
-        [{ refId: 'B', datasourceUid, datasourceType: dsType, rawExpr: safeQuery, rawTarget: { expr: safeQuery, maxLines: Math.min(500, maxLines), queryType: 'range' } }],
+        [{ refId: 'B', datasourceUid, datasourceType: dsType, rawExpr: safeQuery, rawTarget: baseTargetPayload }],
         datasourceUid,
         baseFrom,
         baseTo,
@@ -214,7 +407,7 @@ export async function runLogsIntelligence(
     }
   }
 
-  const primary = clusterAndMinimizeLogs(datasourceUid, datasourceName, safeQuery, outcome.frames, redactionPolicy, maxLines);
+  const primary = clusterAndMinimizeLogs(datasourceUid, datasourceName, safeQuery, outcome.frames, redactionPolicy, maxLines, dsType);
 
   if (baselineResult) {
     const baseByFp = new Map(baselineResult.clusters.map((c) => [c.fingerprint, c]));
@@ -253,18 +446,49 @@ function parseStructuredLogFields(rawLine: string): ParsedLogFields {
   if (firstLine.startsWith('{') && firstLine.endsWith('}')) {
     try {
       const parsed = JSON.parse(firstLine) as Record<string, unknown>;
-      const msg = parsed.msg ?? parsed.message ?? parsed.error ?? parsed.log;
+      const resObj = (parsed.resource && typeof parsed.resource === 'object' ? parsed.resource : {}) as Record<string, unknown>;
+      const attrObj = (parsed.attributes && typeof parsed.attributes === 'object' ? parsed.attributes : {}) as Record<string, unknown>;
+      const msg = parsed.body ?? parsed.msg ?? parsed.message ?? parsed.error ?? parsed.log;
       if (typeof msg === 'string' && msg.trim()) {
         const rest = rawLine.slice(firstLine.length).trim();
         result.text = rest ? `${msg}\n${rest}` : msg;
       }
-      result.explicitLevel = String(parsed.level ?? parsed.severity ?? '').toLowerCase() || undefined;
-      result.service = String(parsed.service ?? parsed.service_name ?? parsed.app ?? '').trim() || undefined;
-      result.namespace = String(parsed.namespace ?? parsed.k8s_namespace ?? '').trim() || undefined;
-      result.podOrInstance = String(parsed.pod ?? parsed.instance ?? parsed.host ?? '').trim() || undefined;
-      result.exceptionType = String(parsed.exception ?? parsed.error_type ?? parsed.errType ?? '').trim() || undefined;
+      result.explicitLevel = String(parsed.severityText ?? parsed.level ?? parsed.severity ?? '').toLowerCase() || undefined;
+      result.service =
+        String(
+          parsed['resource.service.name'] ??
+            resObj['service.name'] ??
+            parsed['service.name'] ??
+            parsed.service ??
+            parsed.service_name ??
+            parsed.app ??
+            ''
+        ).trim() || undefined;
+      result.namespace =
+        String(
+          parsed['resource.k8s.namespace.name'] ??
+            resObj['k8s.namespace.name'] ??
+            parsed['k8s.namespace.name'] ??
+            parsed.namespace ??
+            parsed.k8s_namespace ??
+            ''
+        ).trim() || undefined;
+      result.podOrInstance =
+        String(
+          parsed['resource.k8s.pod.name'] ??
+            resObj['k8s.pod.name'] ??
+            parsed['k8s.pod.name'] ??
+            parsed.pod ??
+            parsed.instance ??
+            parsed.host ??
+            ''
+        ).trim() || undefined;
+      result.exceptionType =
+        String(attrObj['exception.type'] ?? parsed['exception.type'] ?? parsed.exception ?? parsed.error_type ?? parsed.errType ?? '').trim() || undefined;
       result.errorCode = String(parsed.code ?? parsed.error_code ?? parsed.sqlstate ?? '').trim() || undefined;
-      result.httpStatus = String(parsed.status ?? parsed.status_code ?? parsed.http_status ?? '').trim() || undefined;
+      result.httpStatus =
+        String(attrObj['http.response.status_code'] ?? parsed['http.response.status_code'] ?? parsed.status ?? parsed.status_code ?? parsed.http_status ?? '').trim() ||
+        undefined;
       result.traceId = String(parsed.traceId ?? parsed.trace_id ?? parsed.traceID ?? '').trim() || undefined;
       result.requestId = String(parsed.requestId ?? parsed.request_id ?? parsed.req_id ?? '').trim() || undefined;
     } catch {
@@ -330,7 +554,8 @@ export function clusterAndMinimizeLogs(
   queryUsed: string,
   frames: DataFrame[],
   redactionPolicy: RedactionPolicy,
-  maxLines = 2500
+  maxLines = 2500,
+  datasourceType = 'loki'
 ): LogsAnalysisResult {
   let rawLinesSeen = 0;
   const rawEntries: Array<{ ts: string; line: string; labels: Record<string, string>; explicitLevel: string }> = [];
@@ -338,8 +563,8 @@ export function clusterAndMinimizeLogs(
   for (const frame of frames) {
     const timeField = frame.fields.find((f) => f.type === 'time' || f.name.toLowerCase().includes('time'));
     const bodyField =
-      frame.fields.find((f) => /^(Line|line|Body|body|message|msg|log|content|_source)$/i.test(f.name)) ||
-      frame.fields.find((f) => f.type === 'string' && !/^(id|tsNs|labels)$/i.test(f.name)) ||
+      frame.fields.find((f) => /^(Line|line|Body|body|Body\.value|body\.value|message|msg|log|log\.original|event\.original|content|_source)$/i.test(f.name)) ||
+      frame.fields.find((f) => f.type === 'string' && !/^(id|_id|tsNs|labels|SeverityText|TraceId|SpanId)$/i.test(f.name)) ||
       frame.fields.find((f) => f.type === 'string');
     const labelsField = frame.fields.find((f) => f.name.toLowerCase() === 'labels');
     const levelField = frame.fields.find((f) => /^(level|severity|severitytext|detected_level)$/i.test(f.name));
@@ -361,6 +586,19 @@ export function clusterAndMinimizeLogs(
         labelsObj = labelsField.values[i] as Record<string, string>;
       } else if (bodyField.labels) {
         labelsObj = bodyField.labels as Record<string, string>;
+      }
+      // Also extract wide table columns from OpenSearch / Elasticsearch / SQL log frames
+      for (const cf of frame.fields) {
+        if (cf === bodyField || cf === timeField || cf === labelsField) {
+          continue;
+        }
+        const cellVal = cf.values?.[i];
+        if (cellVal !== undefined && cellVal !== null && typeof cellVal !== 'object' && String(cellVal).trim() !== '') {
+          const strippedName = cf.name.replace(/^(?:Attributes|Resource)\./i, '');
+          if (/^(resource\.service\.name|service\.name|service_name|service|app|k8s\.namespace\.name|k8s\.pod\.name|deployment\.environment\.name|namespace|pod|env|traceId|trace_id|spanId|span_id|severityText|level|host\.name|host\.hostname|host|hostname|nodename|computer|instance|agent\.name|agent\.hostname|winlog\.channel|winlog\.event_id|event\.code|systemd\.unit|unit|log\.file\.path|device|volume|mountpoint|server\.address|db\.system\.name|error\.code)$/i.test(strippedName)) {
+            labelsObj[cf.name] = String(cellVal).trim();
+          }
+        }
       }
 
       rawEntries.push({
@@ -390,6 +628,8 @@ export function clusterAndMinimizeLogs(
     const svc = parsed.service || normDims.service;
     const ns = parsed.namespace || normDims.namespace;
     const podOrInstance = parsed.podOrInstance || normDims.pod || normDims.instance || normDims.hostname;
+    const resolvedTraceId = parsed.traceId || normDims.traceId;
+    const resolvedRequestId = parsed.requestId || normDims.requestId;
 
     const effectiveLevel = entry.explicitLevel || parsed.explicitLevel || '';
     const classification = classifyLogLine(`${effectiveLevel ? `[${effectiveLevel}] ` : ''}${parsed.text}`);
@@ -412,7 +652,7 @@ export function clusterAndMinimizeLogs(
     const normalizedPattern = normalizeLogPattern(parsed.text);
     const existing = clusterMap.get(normalizedPattern);
 
-    for (const keyName of ['service_name', 'app', 'namespace', 'pod', 'job', 'host', 'level']) {
+    for (const keyName of ['service_name', 'service.name', 'resource.service.name', 'Attributes.service.name', 'service', 'app', 'namespace', 'k8s.namespace.name', 'pod', 'k8s.pod.name', 'job', 'host', 'host.name', 'Attributes.host.name', 'hostname', 'computer', 'instance', 'level', 'severityText', 'SeverityText', 'winlog.event_id', 'Attributes.winlog.event_id', 'Attributes.volume', 'systemd.unit']) {
       const val = entry.labels[keyName];
       if (val) {
         const lk = `${keyName}::${val}`;
@@ -428,13 +668,13 @@ export function clusterAndMinimizeLogs(
       if (entry.ts > existing.lastSeen) {
         existing.lastSeen = entry.ts;
       }
-      if (parsed.traceId && !(existing.relatedTraceIds ?? []).includes(parsed.traceId)) {
-        existing.relatedTraceIds = [...(existing.relatedTraceIds ?? []), parsed.traceId].slice(0, 8);
+      if (resolvedTraceId && !(existing.relatedTraceIds ?? []).includes(resolvedTraceId)) {
+        existing.relatedTraceIds = [...(existing.relatedTraceIds ?? []), resolvedTraceId].slice(0, 8);
       }
-      if (parsed.requestId && !(existing.relatedRequestIds ?? []).includes(parsed.requestId)) {
-        existing.relatedRequestIds = [...(existing.relatedRequestIds ?? []), parsed.requestId].slice(0, 8);
+      if (resolvedRequestId && !(existing.relatedRequestIds ?? []).includes(resolvedRequestId)) {
+        existing.relatedRequestIds = [...(existing.relatedRequestIds ?? []), resolvedRequestId].slice(0, 8);
       }
-      existing.evidenceStrength = computeClusterConfidence(existing.count, Boolean(svc), Boolean(parsed.traceId));
+      existing.evidenceStrength = computeClusterConfidence(existing.count, Boolean(svc), Boolean(resolvedTraceId));
     } else {
       clusterMap.set(normalizedPattern, {
         fingerprint: hashString(normalizedPattern),
@@ -452,9 +692,9 @@ export function clusterAndMinimizeLogs(
         exceptionType: parsed.exceptionType,
         errorCode: parsed.errorCode,
         httpStatus: parsed.httpStatus,
-        relatedTraceIds: parsed.traceId ? [parsed.traceId] : [],
-        relatedRequestIds: parsed.requestId ? [parsed.requestId] : [],
-        evidenceStrength: computeClusterConfidence(1, Boolean(svc), Boolean(parsed.traceId)),
+        relatedTraceIds: resolvedTraceId ? [resolvedTraceId] : [],
+        relatedRequestIds: resolvedRequestId ? [resolvedRequestId] : [],
+        evidenceStrength: computeClusterConfidence(1, Boolean(svc), Boolean(resolvedTraceId)),
         recommendedSteps: recommendedStepsForCategory(classification.category),
       });
     }
@@ -493,28 +733,46 @@ export function clusterAndMinimizeLogs(
     clusters,
     timeBuckets,
     topLabels,
-    suggestedQueries: [
-      {
-        title: 'Error Rate by Service / App',
-        query: 'sum by (service_name, app, pod) (rate({level=~"error|fatal|critical"}[5m]))',
-        purpose: 'Measure error log frequency spike across workloads',
-      },
-      {
-        title: 'Disk / Storage / Volume Exhaustion Events',
-        query: '{namespace=~".+"} |~ "(?i)(no space left|enospc|disk full|volume|read-only file system)"',
-        purpose: 'Isolate disk-full and storage write failures',
-      },
-      {
-        title: 'OOM & CrashLoop Events',
-        query: '{namespace=~".+"} |~ "(?i)(out of memory|oomkilled|panic:|segfault|crashloop)"',
-        purpose: 'Isolate pod crashes and OOM killer signatures',
-      },
-      {
-        title: 'Connection Pool & Database Timeouts',
-        query: '{namespace=~".+"} |~ "(?i)(pool exhausted|too many connections|connection refused|timeout|deadlock|sqlstate)"',
-        purpose: 'Isolate connection pool exhaustion and DB failures',
-      },
-    ],
+    suggestedQueries: isOpenSearchLike(datasourceType)
+      ? [
+          {
+            title: 'OpenSearch Error & Exception Events (Lucene)',
+            query: 'severityText:(ERROR OR FATAL OR CRITICAL) OR body:(error OR exception OR timeout)',
+            purpose: 'Isolate OTel error/critical logs across services in OpenSearch',
+          },
+          {
+            title: 'OpenSearch PPL Error Rate by OTel Service',
+            query: 'source = logs-otel* | where severityText = "ERROR" OR severityText = "FATAL" | stats count() by resource.service.name',
+            purpose: 'Aggregate failing services via OpenSearch PPL',
+          },
+          {
+            title: 'OpenSearch Disk / OOM / Pool Exhaustion (Lucene)',
+            query: '("no space left" OR "disk space critical" OR "out of memory" OR "pool" OR "connection slots")',
+            purpose: 'Find storage saturation, OOM, and connection pool bottlenecks',
+          },
+        ]
+      : [
+          {
+            title: 'Error Rate by Service / App',
+            query: 'sum by (service_name, app, pod) (rate({level=~"error|fatal|critical"}[5m]))',
+            purpose: 'Measure error log frequency spike across workloads',
+          },
+          {
+            title: 'Disk / Storage / Volume Exhaustion Events',
+            query: '{namespace=~".+"} |~ "(?i)(no space left|enospc|disk full|volume|read-only file system)"',
+            purpose: 'Isolate disk-full and storage write failures',
+          },
+          {
+            title: 'OOM & CrashLoop Events',
+            query: '{namespace=~".+"} |~ "(?i)(out of memory|oomkilled|panic:|segfault|crashloop)"',
+            purpose: 'Isolate pod crashes and OOM killer signatures',
+          },
+          {
+            title: 'Connection Pool & Database Timeouts',
+            query: '{namespace=~".+"} |~ "(?i)(pool exhausted|too many connections|connection refused|timeout|deadlock|sqlstate)"',
+            purpose: 'Isolate connection pool exhaustion and DB failures',
+          },
+        ],
   };
 }
 
@@ -570,7 +828,7 @@ function classifyLogLine(line: string): { severity: SeverityLevel; category: Log
   if (/connection pool.*exhaust|pool exhausted|hikaripool.*(?:timeout|not available)|connection is not available|cannot acquire.*connection|too many connections/.test(l)) {
     return { severity: 'critical', category: 'connection_pool' };
   }
-  if (/no space left|enospc|disk full|volume.*full|read-only file system|quota exceeded/.test(l)) {
+  if (/no space left|enospc|disk full|disk space critical|disk usage.*\b(?:9\d|100)%|volume.*full|read-only file system|quota exceeded|write_buffer_stalled|filesystem.*\b(?:9\d|100)%/.test(l)) {
     return { severity: 'critical', category: 'disk_io' };
   }
   if (/out of memory|oomkill|killed process|cannot allocate memory/.test(l)) {

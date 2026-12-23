@@ -11,7 +11,10 @@ import {
 } from '../../types';
 import { lintObservabilityQuery } from '../../utils/queryLinter';
 
-export function analyzeDashboardSnapshot(snapshot: DashboardSnapshot): DashboardDiagnosticResult {
+export function analyzeDashboardSnapshot(
+  snapshot: DashboardSnapshot,
+  options: { includeCoverageGaps?: boolean } = {}
+): DashboardDiagnosticResult {
   const findings: PanelDiagnosticFinding[] = [];
   const suggestedQueries: SuggestedQuery[] = [];
   const remediations: RemediationAction[] = [];
@@ -77,7 +80,7 @@ export function analyzeDashboardSnapshot(snapshot: DashboardSnapshot): Dashboard
     }
   }
 
-  const coverageGaps = detectCoverageGaps(snapshot.panels);
+  const coverageGaps = options.includeCoverageGaps === false ? [] : detectCoverageGaps(snapshot.panels);
   for (let i = 0; i < coverageGaps.length; i++) {
     findings.push({
       id: `coverage-gap-${i + 1}`,
@@ -239,8 +242,13 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
   }
 
   // 6. Statistical spikes, saturation, elevated errors, abnormal latency from actual numeric series
+  // Skip raw logs/traces viewer panels so document attributes like http.response.status_code=503 are not misread as metric rates.
   const titleLower = panel.title.toLowerCase();
-  for (const stat of panel.dataSummary.numericStats) {
+  const isRawLogsOrTracesViewer = panel.type === 'logs' || panel.type === 'traces';
+  for (const stat of isRawLogsOrTracesViewer ? [] : panel.dataSummary.numericStats) {
+    if (/(?:status_code|http_status|\.port$|\.pid$)/i.test(stat.fieldName)) {
+      continue;
+    }
     if (stat.latest !== null && stat.mean !== null && stat.stdDev !== null && stat.stdDev > 0 && stat.count >= 5) {
       const z = Math.abs((stat.latest - stat.mean) / stat.stdDev);
       if (z >= 3.0) {
@@ -283,13 +291,13 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
           recommendation: `Inspect top space/resource consumers for ${seriesIdentity} immediately (logs, temp files, orphaned snapshots, or volume expansion).`,
         });
       } else if (isResourcePanel && !isFreeMetric && pctVal >= 85 && pctVal <= 100.5) {
-        const resourceKind = /disk|fs|filesystem|volume|drive|mount|storage|space/i.test(contextText)
+        const resourceKind = /\b(?:disk|fs|filesystem|volume|drive|mount|mountpoint|storage|space)\b/i.test(contextText)
           ? 'Disk / Storage'
-          : /mem|ram|heap|oom/i.test(contextText)
+          : /\b(?:mem|memory|ram|heap|oom)\b/i.test(contextText)
             ? 'Memory'
-            : /cpu|throttl/i.test(contextText)
+            : /\b(?:cpu|throttl\w*)\b/i.test(contextText)
               ? 'CPU'
-              : /pool|conn|db|thread/i.test(contextText)
+              : /\b(?:pool|conn|connection|db|thread)\b/i.test(contextText)
                 ? 'Pool / Connection'
                 : 'Resource';
         findings.push({
@@ -304,35 +312,74 @@ export function inspectPanel(panel: PanelSnapshot): PanelDiagnosticFinding[] {
             resourceKind === 'Disk / Storage'
               ? `Inspect largest directories, log rotation, WAL/journal growth, and dump files on ${seriesIdentity}; clear stale artifacts or expand the volume.`
               : `Inspect top consumers, container limits, or horizontal/vertical scaling headroom for ${seriesIdentity}.`,
+          suggestedQuery: panel.targets[0]?.rawExpr || undefined,
         });
       }
 
-      if (/error|5xx|fail/i.test(titleLower) && (isPercentUnit || isPercentRatio) && pctVal > 1) {
+      const panelIsError = /error|5xx|fail/i.test(titleLower);
+      if (panelIsError && ((isPercentUnit || isPercentRatio) ? pctVal > 1 : stat.latest > 0.5 || (stat.max ?? 0) >= 2)) {
+        const displayVal = isPercentUnit || isPercentRatio ? `${pctVal}%` : `${stat.latest} ${panel.unit || 'errors'}`.trim();
+        const isCritErr = isPercentUnit || isPercentRatio ? pctVal >= 5 : (stat.max ?? stat.latest) >= 5 || stat.latest >= 3;
         findings.push({
           id: `p-${panel.id}-err-rate-${stat.fieldName}`,
           panelId: panel.id,
           panelTitle: panel.title,
-          severity: pctVal >= 5 ? 'critical' : 'high',
+          severity: isCritErr ? 'critical' : 'high',
           category: 'error_rate',
-          title: `Elevated error rate (${pctVal}%) on ${seriesIdentity}`,
-          evidence: `Error-rate series "${seriesIdentity}" latest value is ${pctVal}% (mean=${stat.mean}%).`,
+          title: `Elevated error rate (${displayVal}) on ${seriesIdentity}`,
+          evidence: `Error-rate series "${seriesIdentity}" latest=${stat.latest}, max=${stat.max ?? 'N/A'}, mean=${stat.mean}.`,
           recommendation: 'Investigate upstream logs and failed trace spans during the affected window.',
+          suggestedQuery: panel.targets[0]?.rawExpr || undefined,
         });
       }
 
       if (/latency|duration|p95|p99|response time/i.test(titleLower)) {
-        const isHighMs = panel.unit === 'ms' && stat.latest > 1000;
-        const isHighSec = (panel.unit === 's' || !panel.unit) && stat.latest > 1 && stat.latest < 600;
+        const maxVal = stat.max ?? stat.latest;
+        const isHighMs = panel.unit === 'ms' && (stat.latest > 500 || maxVal > 1000);
+        const isHighSec = (panel.unit === 's' || !panel.unit) && (stat.latest > 0.5 || maxVal >= 1) && stat.latest < 600;
         if (isHighMs || isHighSec) {
+          const isCritLat = panel.unit === 'ms' ? maxVal >= 2000 : maxVal >= 1.5;
           findings.push({
             id: `p-${panel.id}-latency-${stat.fieldName}`,
             panelId: panel.id,
             panelTitle: panel.title,
-            severity: 'high',
+            severity: isCritLat ? 'critical' : 'high',
             category: 'latency',
-            title: `Abnormal latency observed (${stat.latest} ${panel.unit || 'units'}) on ${seriesIdentity}`,
-            evidence: `Series "${seriesIdentity}" latest=${stat.latest}, max=${stat.max}, mean=${stat.mean}.`,
+            title: `Abnormal latency observed (latest=${stat.latest}, max=${maxVal} ${panel.unit || 'units'}) on ${seriesIdentity}`,
+            evidence: `Series "${seriesIdentity}" latest=${stat.latest}, p95=${stat.p95 ?? 'N/A'}, max=${stat.max}, mean=${stat.mean}.`,
             recommendation: 'Drill down into Tempo slow spans, downstream DB queries, and CPU throttling.',
+            suggestedQuery: panel.targets[0]?.rawExpr || undefined,
+          });
+        }
+      }
+
+      if (panel.thresholdsSummary && !isFreeMetric) {
+        const parsedThresholds = panel.thresholdsSummary
+          .split(',')
+          .map((part) => {
+            const [valStr, colorRaw] = part.trim().split(':');
+            const val = Number(valStr);
+            const color = (colorRaw || '').toLowerCase();
+            return Number.isFinite(val) ? { val, color } : null;
+          })
+          .filter((item): item is { val: number; color: string } => item !== null)
+          .sort((a, b) => b.val - a.val);
+
+        const maxObserved = Math.max(stat.latest, stat.max ?? stat.latest);
+        const breached = parsedThresholds.find((th) => maxObserved >= th.val);
+        const alreadySat = findings.some((f) => f.id === `p-${panel.id}-sat-${stat.fieldName}`);
+        if (breached && !alreadySat && (!isPercentUnit || breached.val <= 100)) {
+          const isCritThresh = breached.color.includes('red') || breached.color.includes('critical');
+          findings.push({
+            id: `p-${panel.id}-thresh-breach-${stat.fieldName}`,
+            panelId: panel.id,
+            panelTitle: panel.title,
+            severity: isCritThresh ? 'critical' : 'high',
+            category: 'saturation',
+            title: `Panel threshold breached (>=${breached.val} ${breached.color}) on ${seriesIdentity}`,
+            evidence: `Series "${seriesIdentity}" peaked at ${maxObserved} (p95=${stat.p95 ?? 'N/A'}, latest=${stat.latest}), crossing panel threshold ${breached.val}:${breached.color}.`,
+            recommendation: `Inspect service contention/capacity behind "${panel.title}" and verify scaling or connection limits.`,
+            suggestedQuery: panel.targets[0]?.rawExpr || undefined,
           });
         }
       }
@@ -481,14 +528,23 @@ export function computeExplainableHealthScore(
     },
   ];
 
-  const totalScore = Math.max(0, Math.min(100, factors.reduce((sum, f) => sum + f.score, 0)));
+  const hasCriticalFinding = findings.some((f) => f.severity === 'critical');
+  const hasHighFinding = findings.some((f) => f.severity === 'high');
+  const rawTotalScore = Math.max(0, Math.min(100, factors.reduce((sum, f) => sum + f.score, 0)));
+  const totalScore = insufficientData
+    ? rawTotalScore
+    : hasCriticalFinding
+      ? Math.min(rawTotalScore, 54)
+      : hasHighFinding
+        ? Math.min(rawTotalScore, 78)
+        : rawTotalScore;
   const grade: DashboardHealthScore['grade'] = insufficientData
     ? 'insufficient_data'
-    : totalScore >= 80
-      ? 'healthy'
-      : totalScore >= 55
+    : hasCriticalFinding || totalScore < 55
+      ? 'critical'
+      : hasHighFinding || totalScore < 80
         ? 'degraded'
-        : 'critical';
+        : 'healthy';
 
   return {
     score: totalScore,

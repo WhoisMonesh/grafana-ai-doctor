@@ -115,11 +115,12 @@ export function buildCorrelatedEvidence(input: CorrelateTelemetryInput): Correla
   }
 
   // 2. Register Statistical Anomalies
+  const fallbackMetricsDsUid = input.metricsResult?.datasourceUid || input.panelContext?.[0]?.datasourceUid;
   for (const anomaly of input.anomalies ?? []) {
     const svc = anomaly.affectedService || inferServiceFromText(anomaly.seriesName);
     registry.add({
       signalType: 'anomaly',
-      datasourceUid: input.metricsResult?.datasourceUid || 'metrics',
+      datasourceUid: fallbackMetricsDsUid || 'correlation-engine',
       service: svc,
       resourceIdentity: anomaly.seriesName,
       timestamp: anomaly.startTime || anomaly.timestamp || nowIso,

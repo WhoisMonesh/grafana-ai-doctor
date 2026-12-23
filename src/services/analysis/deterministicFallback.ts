@@ -203,13 +203,25 @@ export function buildDeterministicDiagnosticOutput(
       rootCauseHypotheses.length > 0
         ? rootCauseHypotheses.map((h) => h.statement)
         : ['No active anomalies or failures require causal explanation.'],
-    unknownInformation: [
-      ...(snapshot.annotations.length === 0
-        ? ['No dashboard annotations were present in the selected time window to correlate deployment timestamps.']
-        : []),
-      ...(!signals.logsResult ? ['Loki logs were not attached or returned zero lines for this window.'] : []),
-      ...(!signals.tracesResult ? ['Tempo distributed traces were not attached or returned zero spans for this window.'] : []),
-    ],
+    unknownInformation: (() => {
+      const hasDashboardLogs = snapshot.panels.some(
+        (p) => /loki|opensearch|elastic|log/i.test(`${p.datasourceRef?.type || ''} ${p.type} ${p.title}`) && p.dataSummary.totalRows > 0
+      );
+      const hasDashboardTraces = snapshot.panels.some(
+        (p) => /tempo|jaeger|zipkin|trace/i.test(`${p.datasourceRef?.type || ''} ${p.type} ${p.title}`) && p.dataSummary.totalRows > 0
+      );
+      return [
+        ...(snapshot.annotations.length === 0
+          ? ['No dashboard annotations were present in the selected time window to correlate deployment timestamps.']
+          : []),
+        ...(!signals.logsResult && !hasDashboardLogs
+          ? ['Log store (Loki / OpenSearch) was not attached or returned zero lines for this window.']
+          : []),
+        ...(!signals.tracesResult && !hasDashboardTraces
+          ? ['Tracing store (Tempo / Jaeger) was not attached or returned zero spans for this window.']
+          : []),
+      ];
+    })(),
     detectedIssues,
     rootCauseHypotheses,
     confidence: detectedIssues.length > 0 ? 'high' : 'confirmed',
@@ -232,8 +244,11 @@ function buildDomainRemediations(
   baseRemediations: RemediationAction[],
   timeRange: { from: string; to: string }
 ): RemediationAction[] {
-  const result = [...baseRemediations];
-  const diskSat = findings.filter((f) => f.category === 'saturation' && /disk|storage|volume|drive|mount|space/i.test(f.title + f.evidence));
+  const diskSat = findings.filter(
+    (f) => f.category === 'saturation' && /\b(?:disk|storage|volume|drive|mount|mountpoint|filesystem|space|enospc)\b/i.test(f.title + ' ' + f.evidence)
+  );
+  const diskFindingIds = new Set(diskSat.map((d) => `rem-${d.id}`));
+  const result = baseRemediations.filter((r) => !diskFindingIds.has(r.id));
 
   for (const d of diskSat) {
     result.unshift({
@@ -297,7 +312,7 @@ function buildDeterministicHypotheses(
   let rank = 1;
 
   const diskFindings = findings.filter(
-    (f) => f.category === 'saturation' && /disk|storage|volume|drive|mount|space/i.test(`${f.title} ${f.evidence}`)
+    (f) => f.category === 'saturation' && /\b(?:disk|storage|volume|drive|mount|mountpoint|filesystem|space|enospc)\b/i.test(`${f.title} ${f.evidence}`)
   );
   if (diskFindings.length > 0) {
     hypotheses.push({

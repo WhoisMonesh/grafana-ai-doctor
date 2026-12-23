@@ -1,5 +1,5 @@
 import { FieldType, toDataFrame } from '@grafana/data';
-import { buildLogqlFromFilters, clusterAndMinimizeLogs } from './logsIntelligence';
+import { buildLogqlFromFilters, buildLogQueryForDatasource, clusterAndMinimizeLogs } from './logsIntelligence';
 import { settingsToRedactionPolicy } from '../../utils/security';
 
 describe('features/logs-analysis/logsIntelligence', () => {
@@ -59,5 +59,41 @@ describe('features/logs-analysis/logsIntelligence', () => {
     const res = clusterAndMinimizeLogs('loki-1', 'Loki', query, [diskFrame], settingsToRedactionPolicy({}));
     expect(res.clusters[0].category).toBe('disk_io');
     expect(res.clusters[0].severity).toBe('critical');
+
+    const critFrame = toDataFrame({
+      fields: [
+        { name: 'Time', type: FieldType.time, values: [1700000001000] },
+        { name: 'Line', type: FieldType.string, values: ['level=error service=credit-cards-app msg="Disk space critical 99.6% used on device=Z: write_buffer_stalled"'] },
+      ],
+    });
+    const resCrit = clusterAndMinimizeLogs('loki-1', 'Loki', query, [critFrame], settingsToRedactionPolicy({}));
+    expect(resCrit.clusters[0].category).toBe('disk_io');
+    expect(resCrit.clusters[0].severity).toBe('critical');
+  });
+
+  it('builds OpenSearch Lucene queries and parses OTel/OpenSearch wide log frames', () => {
+    const luceneQ = buildLogQueryForDatasource('grafana-opensearch-datasource', {
+      labelName: 'resource.service.name',
+      labelValue: 'checkout-otel',
+      focusPreset: 'timeouts_db',
+    });
+    expect(luceneQ).toContain('resource.service.name:"checkout-otel"');
+    expect(luceneQ).toContain('AND');
+    expect(luceneQ).not.toContain('|~');
+
+    const osFrame = toDataFrame({
+      fields: [
+        { name: '@timestamp', type: FieldType.time, values: [1700000002000] },
+        { name: 'severityText', type: FieldType.string, values: ['ERROR'] },
+        { name: 'resource.service.name', type: FieldType.string, values: ['checkout-otel'] },
+        { name: 'traceId', type: FieldType.string, values: ['tr-otel-5001'] },
+        { name: 'body', type: FieldType.string, values: ['HikariPool-1 connection timeout after 30000ms'] },
+      ],
+    });
+    const resOs = clusterAndMinimizeLogs('os-1', 'OpenSearch', luceneQ, [osFrame], settingsToRedactionPolicy({}), 500, 'grafana-opensearch-datasource');
+    expect(resOs.clusters[0].service).toBe('checkout-otel');
+    expect(resOs.clusters[0].category).toBe('connection_pool');
+    expect(resOs.clusters[0].relatedTraceIds).toContain('tr-otel-5001');
+    expect(resOs.suggestedQueries[0].query).toContain('severityText');
   });
 });

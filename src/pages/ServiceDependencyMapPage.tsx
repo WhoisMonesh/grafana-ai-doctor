@@ -59,14 +59,10 @@ export const ServiceDependencyMapPage: React.FC = () => {
   };
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Real service topology derived from Tempo/Jaeger parent-child span relationships with error rates, P95 latency, and fault origin propagation"
+    >
       <div className={s.pageContainer} data-testid="service-dependency-map-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Service Dependency Map</h2>
-          <span className={s.muted}>
-            Real service topology derived from Tempo/Jaeger parent-child span relationships with error rates, P95 latency, and fault origin propagation
-          </span>
-        </div>
 
         <div className={s.card}>
           <InlineFieldRow>
@@ -108,13 +104,28 @@ export const ServiceDependencyMapPage: React.FC = () => {
           <>
             <ServiceDependencyGraphView graph={graph} evidenceRecords={evidence} />
             {graph.suspectedOriginService && (
-              <Stack direction="row" gap={1}>
+              <Stack direction="row" gap={1} wrap>
                 <LinkButton
                   icon="link"
                   href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?service=${encodeURIComponent(graph.suspectedOriginService)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
                 >
                   Correlate Origin Service ({graph.suspectedOriginService}) Logs + Metrics
                 </LinkButton>
+                {(() => {
+                  const upstreamEdge = graph.edges.find((e) => e.target === graph.suspectedOriginService && e.errorCount > 0);
+                  if (!upstreamEdge) {
+                    return null;
+                  }
+                  return (
+                    <LinkButton
+                      variant="secondary"
+                      icon="link"
+                      href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?service=${encodeURIComponent(upstreamEdge.source)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                    >
+                      Correlate Upstream Caller ({upstreamEdge.source}) Logs + Metrics
+                    </LinkButton>
+                  );
+                })()}
               </Stack>
             )}
           </>

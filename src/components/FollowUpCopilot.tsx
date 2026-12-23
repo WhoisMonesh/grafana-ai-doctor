@@ -24,7 +24,7 @@ export const FollowUpCopilot: React.FC<FollowUpCopilotProps> = ({
   llmAvailable,
   redactionPolicy,
   modelTier = 'base',
-  timeoutMs = 60000,
+  timeoutMs = 30000,
 }) => {
   const s = useStyles2(getDoctorSharedStyles);
   const [question, setQuestion] = useState('');

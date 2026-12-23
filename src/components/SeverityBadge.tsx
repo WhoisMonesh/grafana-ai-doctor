@@ -1,6 +1,20 @@
 import React from 'react';
+import { css } from '@emotion/css';
 import { Badge, BadgeColor } from '@grafana/ui';
 import { ActionCategory, ConfidenceLevel, SeverityLevel } from '../types';
+
+const badgeWrapperClass = css`
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  word-break: normal;
+  min-width: max-content;
+  & * {
+    white-space: nowrap !important;
+    word-break: normal !important;
+  }
+`;
 
 export const SeverityBadge: React.FC<{ severity: SeverityLevel }> = ({ severity }) => {
   const colorMap: Record<SeverityLevel, BadgeColor> = {
@@ -10,7 +24,11 @@ export const SeverityBadge: React.FC<{ severity: SeverityLevel }> = ({ severity 
     low: 'blue',
     info: 'green',
   };
-  return <Badge text={severity.toUpperCase()} color={colorMap[severity]} />;
+  return (
+    <span className={badgeWrapperClass}>
+      <Badge text={severity.toUpperCase()} color={colorMap[severity]} />
+    </span>
+  );
 };
 
 export const ConfidenceBadge: React.FC<{ confidence: ConfidenceLevel }> = ({ confidence }) => {
@@ -21,7 +39,11 @@ export const ConfidenceBadge: React.FC<{ confidence: ConfidenceLevel }> = ({ con
     low: 'orange',
     unknown: 'red',
   };
-  return <Badge text={`confidence: ${confidence}`} color={colorMap[confidence]} />;
+  return (
+    <span className={badgeWrapperClass}>
+      <Badge text={`confidence: ${confidence}`} color={colorMap[confidence]} />
+    </span>
+  );
 };
 
 export const ActionCategoryBadge: React.FC<{ category: ActionCategory }> = ({ category }) => {

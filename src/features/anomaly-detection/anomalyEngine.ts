@@ -124,10 +124,17 @@ export function detectAnomaliesInFrames(
         const isPercentRatio = panelUnit === 'percentunit' && latestVal <= 1.05 && latestVal >= 0;
         const pctValue = isPercentRatio ? round4(latestVal * 100) : round4(latestVal);
         const isFreeMetric = /\bfree\b|\bavail(able)?\b|\bremaining\b/.test(ctxLower) && !/\bused\b/.test(ctxLower);
+        const isLatencyOrTrace =
+          panelUnit === 'ms' ||
+          panelUnit === 's' ||
+          panelUnit === 'ns' ||
+          panelUnit === 'µs' ||
+          /latency|duration|response_time|p95|p99|trace|span|elapsed/.test(ctxLower);
         const isResourceMetric =
-          panelUnit === 'percent' ||
-          panelUnit === 'percentunit' ||
-          /cpu|mem|ram|disk|fs|filesystem|volume|drive|mount|storage|space|saturation|util|pool|conn/.test(ctxLower);
+          !isLatencyOrTrace &&
+          (panelUnit === 'percent' ||
+            panelUnit === 'percentunit' ||
+            /cpu|mem|ram|disk|fs|filesystem|volume|drive|mount|storage|space|saturation|util|pool|conn/.test(ctxLower));
 
         if (isResourceMetric && !isFreeMetric && pctValue >= 85 && pctValue <= 100.5) {
           const baseAvg = round4(mean(points.map((p) => (isPercentRatio ? p.val * 100 : p.val))));

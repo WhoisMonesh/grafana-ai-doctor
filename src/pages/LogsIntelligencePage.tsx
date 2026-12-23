@@ -17,9 +17,10 @@ import {
 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import {
-  buildLogqlFromFilters,
-  discoverLokiLabels,
-  discoverLokiLabelValues,
+  buildLogQueryForDatasource,
+  discoverLogLabelsForDatasource,
+  discoverLogLabelValuesForDatasource,
+  isOpenSearchLike,
   LogFocusPreset,
   runLogsIntelligence,
 } from '../features/logs-analysis/logsIntelligence';
@@ -97,16 +98,16 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
 
   useEffect(() => {
     const ds = datasources.find((d) => d.uid === selectedUid);
-    if (!ds || !ds.type.toLowerCase().includes('loki')) {
+    if (!ds) {
       return;
     }
     let active = true;
-    void discoverLokiLabels(ds.uid, fromRange, toRange).then((labels) => {
+    void discoverLogLabelsForDatasource(ds.uid, ds.type, fromRange, toRange).then((labels) => {
       if (!active) {
         return;
       }
       setAvailableLabels(labels);
-      const preferred = ['service_name', 'app', 'namespace', 'job', 'container', 'host'].find((l) => labels.includes(l));
+      const preferred = ['resource.service.name', 'service.name', 'service_name', 'service', 'app', 'namespace', 'k8s.namespace.name', 'job', 'container', 'host'].find((l) => labels.includes(l));
       const initialLabel = preferred || labels[0] || '';
       setSelectedLabel((prev) => (prev && labels.includes(prev) ? prev : initialLabel));
     });
@@ -116,11 +117,12 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
   }, [datasources, fromRange, selectedUid, toRange]);
 
   useEffect(() => {
-    if (!selectedUid || !selectedLabel) {
+    const ds = datasources.find((d) => d.uid === selectedUid);
+    if (!ds || !selectedLabel) {
       return;
     }
     let active = true;
-    void discoverLokiLabelValues(selectedUid, selectedLabel, fromRange, toRange).then((vals) => {
+    void discoverLogLabelValuesForDatasource(ds.uid, ds.type, selectedLabel, fromRange, toRange).then((vals) => {
       if (active) {
         setLabelValues(vals);
         setSelectedLabelValue((prev) => (prev && vals.includes(prev) ? prev : ''));
@@ -129,11 +131,12 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
     return () => {
       active = false;
     };
-  }, [fromRange, selectedLabel, selectedUid, toRange]);
+  }, [datasources, fromRange, selectedLabel, selectedUid, toRange]);
 
+  const activeDs = datasources.find((d) => d.uid === selectedUid);
   const effectiveLogql = manualQueryEdited
     ? logql
-    : buildLogqlFromFilters({
+    : buildLogQueryForDatasource(activeDs?.type, {
         labelName: selectedLabel || undefined,
         labelValue: selectedLabelValue || undefined,
         focusPreset,
@@ -208,8 +211,8 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
             },
             deterministicFindings: fallback,
             modelTier: settings?.preferredModel ?? 'base',
-            timeoutMs: settings?.llmTimeoutMs ?? 60000,
-            maxContextTokens: settings?.maxContextTokens ?? 10000,
+            timeoutMs: settings?.llmTimeoutMs ?? 30000,
+            maxContextTokens: settings?.maxContextTokens ?? 2000,
             redactionPolicy,
           },
           fallback,
@@ -263,14 +266,10 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
   });
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Discover Loki & OpenSearch stream fields, cluster recurring errors (disk/OOM/DB/host/crash signatures), and run AI synthesis with redaction"
+    >
       <div className={s.pageContainer} data-testid="logs-intelligence-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Logs Intelligence</h2>
-          <span className={s.muted}>
-            Discover stream labels, filter logs selectively, cluster recurring errors (including disk/OOM/DB/crash signatures), and run AI synthesis with redaction
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}
@@ -560,7 +559,7 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
                           size="sm"
                           variant="secondary"
                           icon="link"
-                          href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsLoki=${encodeURIComponent(result.datasourceUid)}&service=${encodeURIComponent(c.service || '')}&customLogql=${encodeURIComponent(result.queryUsed)}&pattern=${encodeURIComponent(c.pattern.slice(0, 60))}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                          href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsLoki=${encodeURIComponent(result.datasourceUid)}&service=${encodeURIComponent(c.service || '')}&customLogql=${encodeURIComponent(c.service ? (isOpenSearchLike(activeDs?.type) ? `resource.service.name:"${c.service}"` : `{service_name="${c.service}"}`) : result.queryUsed)}&pattern=${encodeURIComponent(c.pattern.slice(0, 60))}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
                         >
                           Correlate with Metrics
                         </LinkButton>

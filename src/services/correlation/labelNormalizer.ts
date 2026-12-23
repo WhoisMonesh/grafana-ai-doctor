@@ -1,23 +1,23 @@
 import { LabelMappingConfig, NormalizedCorrelationDimensions } from '../../types';
 
 export const DEFAULT_LABEL_MAPPINGS: LabelMappingConfig = {
-  serviceKeys: ['service', 'service_name', 'app_kubernetes_io_name', 'k8s_service', 'job'],
+  serviceKeys: ['service', 'service_name', 'service.name', 'resource.service.name', 'app_kubernetes_io_name', 'k8s_service', 'job'],
   appKeys: ['app', 'application', 'app_name', 'component'],
-  envKeys: ['env', 'environment', 'deployment_environment', 'stage'],
-  clusterKeys: ['cluster', 'k8s_cluster', 'kubernetes_cluster', 'cluster_name'],
-  namespaceKeys: ['namespace', 'k8s_namespace', 'kubernetes_namespace', 'exported_namespace'],
-  podKeys: ['pod', 'pod_name', 'k8s_pod_name', 'kubernetes_pod_name', 'exported_pod'],
-  containerKeys: ['container', 'container_name', 'k8s_container_name', 'kubernetes_container_name'],
-  nodeKeys: ['node', 'node_name', 'k8s_node_name', 'kubernetes_node'],
-  hostKeys: ['host', 'hostname', 'host_name'],
-  instanceKeys: ['instance', 'exported_instance', 'pod_ip'],
-  regionKeys: ['region', 'cloud_region', 'aws_region'],
-  zoneKeys: ['zone', 'availability_zone', 'az', 'cloud_availability_zone'],
+  envKeys: ['env', 'environment', 'deployment_environment', 'deployment_environment_name', 'deployment.environment', 'deployment.environment.name', 'stage'],
+  clusterKeys: ['cluster', 'k8s_cluster', 'k8s.cluster.name', 'kubernetes_cluster', 'cluster_name'],
+  namespaceKeys: ['namespace', 'service_namespace', 'service.namespace', 'k8s_namespace', 'k8s_namespace_name', 'k8s.namespace.name', 'kubernetes_namespace', 'exported_namespace'],
+  podKeys: ['pod', 'pod_name', 'k8s_pod_name', 'k8s.pod.name', 'kubernetes_pod_name', 'exported_pod'],
+  containerKeys: ['container', 'container_name', 'k8s_container_name', 'k8s.container.name', 'kubernetes_container_name'],
+  nodeKeys: ['node', 'node_name', 'k8s_node_name', 'k8s.node.name', 'kubernetes_node'],
+  hostKeys: ['host', 'hostname', 'host_name', 'host.name', 'host.hostname', 'nodename', 'computer', 'computername', 'agent.hostname', 'agent.name', 'resource.host.name', 'server', 'machine'],
+  instanceKeys: ['instance', 'service.instance.id', 'exported_instance', 'exported_host', 'host.id', 'pod_ip'],
+  regionKeys: ['region', 'cloud_region', 'cloud.region', 'aws_region'],
+  zoneKeys: ['zone', 'availability_zone', 'cloud.availability_zone', 'az', 'cloud_availability_zone'],
   traceIdKeys: ['traceId', 'trace_id', 'traceID', 'tid'],
   spanIdKeys: ['spanId', 'span_id', 'spanID'],
   requestIdKeys: ['requestId', 'request_id', 'req_id', 'x_request_id'],
   correlationIdKeys: ['correlationId', 'correlation_id', 'x_correlation_id'],
-  versionKeys: ['version', 'service_version', 'app_version', 'release', 'image_tag'],
+  versionKeys: ['version', 'service_version', 'service.version', 'app_version', 'release', 'image_tag'],
 };
 
 function firstMatchingValue(
@@ -29,7 +29,12 @@ function firstMatchingValue(
     if (v !== undefined && v !== null) {
       const strVal = String(v).trim();
       if (strVal && strVal !== 'unknown' && strVal !== 'undefined') {
-        lowerMap.set(k.toLowerCase(), strVal);
+        const lowerKey = k.toLowerCase();
+        lowerMap.set(lowerKey, strVal);
+        const stripped = lowerKey.replace(/^(?:attributes|resource)\./, '');
+        if (stripped !== lowerKey && !lowerMap.has(stripped)) {
+          lowerMap.set(stripped, strVal);
+        }
       }
     }
   }

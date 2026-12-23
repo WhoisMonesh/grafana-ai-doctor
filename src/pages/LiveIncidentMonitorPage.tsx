@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Stack, useStyles2 } from '@grafana/ui';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
-import { buildLogqlFromFilters, discoverLokiLabels, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
+import { buildLogQueryForDatasource, discoverLogLabelsForDatasource, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
+import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { groupCorrelatedIncidents } from '../services/correlation/incidentGrouping';
 import { buildCorrelatedEvidence } from '../services/correlation/correlationEngine';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
@@ -25,6 +26,7 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [dashboardUid, setDashboardUid] = useState('');
   const [lokiUid, setLokiUid] = useState('');
+  const [tempoUid, setTempoUid] = useState('');
   const [serviceFilter, setServiceFilter] = useState('');
   const [intervalSec, setIntervalSec] = useState(30);
   const [monitorStatus, setMonitorStatus] = useState<'stopped' | 'running' | 'paused'>('stopped');
@@ -43,9 +45,13 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
       if (dList.length > 0) {
         setDashboardUid(dList[0].uid);
       }
-      const l = dsList.find((d) => d.type.toLowerCase().includes('loki'));
+      const l = dsList.find((d) => /loki|elastic|opensearch/i.test(d.type));
       if (l) {
         setLokiUid(l.uid);
+      }
+      const t = dsList.find((d) => /tempo|jaeger/i.test(d.type));
+      if (t) {
+        setTempoUid(t.uid);
       }
     });
   }, []);
@@ -61,37 +67,47 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
       const anomalies = snap.panels.flatMap((p) => detectAnomaliesInFrames(p.frames, getAnomalyConfig(settings?.anomalySensitivity ?? 'medium', 15), p.title, p.unit));
 
       const lokiDs = datasources.find((d) => d.uid === lokiUid);
-      let logsRes = null;
-      if (lokiDs) {
-        const labels = await discoverLokiLabels(lokiDs.uid, 'now-15m', 'now');
-        const q = buildLogqlFromFilters({ fallbackLabels: labels, focusPreset: 'errors', includeText: serviceFilter || undefined });
-        logsRes = await runLogsIntelligence(lokiDs.uid, lokiDs.name, q, policy, 'now-15m', 'now', { maxLines: 500, includeBaselineComparison: false }).catch(() => null);
-      }
+      const tempoDs = datasources.find((d) => d.uid === tempoUid);
+      const [logsRes, tracesRes] = await Promise.all([
+        lokiDs
+          ? (async () => {
+              const labels = await discoverLogLabelsForDatasource(lokiDs.uid, lokiDs.type, 'now-15m', 'now');
+              const q = buildLogQueryForDatasource(lokiDs.type, { fallbackLabels: labels, focusPreset: 'errors', includeText: serviceFilter || undefined });
+              return runLogsIntelligence(lokiDs.uid, lokiDs.name, q, policy, 'now-15m', 'now', { maxLines: 500, datasourceType: lokiDs.type, includeBaselineComparison: false });
+            })().catch(() => null)
+          : Promise.resolve(null),
+        tempoDs
+          ? runTracesIntelligence(tempoDs.uid, tempoDs.name, serviceFilter || undefined, 200, 'now-15m', 'now', {
+              datasourceType: tempoDs.type,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
       const fp = computeTelemetryFingerprint([
         dashboardUid,
         anomalies.map((a) => `${a.seriesName}:${a.severity}`).join(','),
         logsRes?.errorLineCount ?? 0,
+        tracesRes?.failedTracesCount ?? 0,
       ]);
 
       setLastPollAt(new Date().toISOString());
       setCycleCount((c) => c + 1);
 
-      if (fp === lastFingerprintRef.current && anomalies.length === 0 && (logsRes?.errorLineCount ?? 0) === 0) {
+      if (fp === lastFingerprintRef.current && anomalies.length === 0 && (logsRes?.errorLineCount ?? 0) === 0 && (tracesRes?.failedTracesCount ?? 0) === 0) {
         setIncidents((prev) => prev.map((inc) => ({ ...inc, status: 'resolved' })));
         return;
       }
       lastFingerprintRef.current = fp;
 
-      const out = buildCorrelatedEvidence({ timeRange: { from: 'now-15m', to: 'now' }, logsResult: logsRes, anomalies });
-      const grouped = groupCorrelatedIncidents({ anomalies, logsResult: logsRes, evidenceRecords: out.evidenceRecords });
+      const out = buildCorrelatedEvidence({ timeRange: { from: 'now-15m', to: 'now' }, logsResult: logsRes, tracesResult: tracesRes, anomalies });
+      const grouped = groupCorrelatedIncidents({ anomalies, logsResult: logsRes, tracesResult: tracesRes, evidenceRecords: out.evidenceRecords });
       setIncidents(grouped);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Monitoring poll failed.');
     } finally {
       pollingRef.current = false;
     }
-  }, [dashboardUid, datasources, lokiUid, policy, serviceFilter, settings]);
+  }, [dashboardUid, datasources, lokiUid, policy, serviceFilter, settings, tempoUid]);
 
   useEffect(() => {
     if (monitorStatus !== 'running') {
@@ -106,20 +122,16 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
   }, [executePollCycle, intervalSec, monitorStatus]);
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Opt-in browser-session live telemetry monitor (runs only while this tab remains open; deduplicates incidents cleanly)"
+      actions={
+        <Badge
+          text={`Status: ${monitorStatus.toUpperCase()}`}
+          color={monitorStatus === 'running' ? 'green' : monitorStatus === 'paused' ? 'orange' : 'purple'}
+        />
+      }
+    >
       <div className={s.pageContainer} data-testid="live-incident-monitor-page">
-        <div className={s.cardHeader}>
-          <div>
-            <h2 style={{ margin: 0 }}>Live Incident Monitor</h2>
-            <span className={s.muted}>
-              Opt-in browser-session live telemetry monitor (runs only while this tab remains open; deduplicates incidents cleanly)
-            </span>
-          </div>
-          <Badge
-            text={`Status: ${monitorStatus.toUpperCase()}`}
-            color={monitorStatus === 'running' ? 'green' : monitorStatus === 'paused' ? 'orange' : 'purple'}
-          />
-        </div>
 
         <div className={s.card}>
           <InlineFieldRow>
@@ -133,10 +145,18 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
             </InlineField>
             <InlineField label="Logs Correlator">
               <Combobox
-                width={22}
-                options={[{ label: 'None', value: '' }, ...datasources.filter((d) => d.type.toLowerCase().includes('loki')).map((d) => ({ label: d.name, value: d.uid }))]}
+                width={20}
+                options={[{ label: 'None', value: '' }, ...datasources.filter((d) => /loki|elastic|opensearch/i.test(d.type)).map((d) => ({ label: d.name, value: d.uid }))]}
                 value={lokiUid}
                 onChange={(opt) => setLokiUid(opt?.value || '')}
+              />
+            </InlineField>
+            <InlineField label="Traces Correlator">
+              <Combobox
+                width={20}
+                options={[{ label: 'None', value: '' }, ...datasources.filter((d) => /tempo|jaeger/i.test(d.type)).map((d) => ({ label: d.name, value: d.uid }))]}
+                value={tempoUid}
+                onChange={(opt) => setTempoUid(opt?.value || '')}
               />
             </InlineField>
             <InlineField label="Service">
@@ -206,7 +226,10 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
                     </div>
                     <Stack direction="row" gap={1}>
                       <SeverityBadge severity={inc.severity} />
-                      <Badge text={inc.status.toUpperCase()} color={inc.status === 'resolved' ? 'green' : 'red'} />
+                      <Badge
+                        text={monitorStatus === 'stopped' && inc.status !== 'resolved' ? `LAST SEEN (${inc.status.toUpperCase()})` : inc.status.toUpperCase()}
+                        color={inc.status === 'resolved' ? 'green' : monitorStatus === 'stopped' ? 'orange' : 'red'}
+                      />
                     </Stack>
                   </Stack>
                   <div className={s.muted} style={{ marginTop: 4 }}>{inc.summary}</div>

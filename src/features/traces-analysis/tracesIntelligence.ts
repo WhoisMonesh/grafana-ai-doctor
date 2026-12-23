@@ -339,11 +339,24 @@ export async function runTracesIntelligence(
     },
     {
       question: 'Which dependency failed?',
-      answer:
-        serviceDependencies
-          .filter((d) => d.errorCount > 0)
-          .map((d) => `${d.child} (${d.errorCount} failed calls)`)
-          .join(', ') || 'No failing child dependency spans observed',
+      answer: (() => {
+        const failedByChild = new Map<string, { errors: number; callers: Set<string> }>();
+        for (const d of serviceDependencies) {
+          if (d.errorCount <= 0) {
+            continue;
+          }
+          const cur = failedByChild.get(d.child) ?? { errors: 0, callers: new Set<string>() };
+          cur.errors += d.errorCount;
+          cur.callers.add(d.parent);
+          failedByChild.set(d.child, cur);
+        }
+        return (
+          Array.from(failedByChild.entries())
+            .sort((a, b) => b[1].errors - a[1].errors)
+            .map(([child, info]) => `${child} (${info.errors} failed calls from ${Array.from(info.callers).join(', ')})`)
+            .join('; ') || 'No failing child dependency spans observed'
+        );
+      })(),
     },
     {
       question: 'Which upstream services were affected?',
@@ -371,13 +384,13 @@ export async function runTracesIntelligence(
     },
     {
       question: 'What supporting logs & metrics should be inspected?',
-      answer: traceIdsToInspect.length > 0 ? `Correlate trace IDs (${traceIdsToInspect.slice(0, 3).map((t) => t.traceID).join(', ')}) in Loki and service RED metrics over ${from}..${to}.` : 'No trace IDs available.',
+      answer: traceIdsToInspect.length > 0 ? `Correlate trace IDs (${traceIdsToInspect.slice(0, 3).map((t) => t.traceID).join(', ')}) in your log store (Loki / OpenSearch) and service RED metrics over ${from}..${to}.` : 'No trace IDs available.',
     },
   ];
 
   const correlatedSignals: string[] = [];
   if (failedTracesCount > 0) {
-    correlatedSignals.push(`${failedTracesCount} inspected trace(s) contain error spans; correlate trace IDs with Loki error logs over ${from}..${to}.`);
+    correlatedSignals.push(`${failedTracesCount} inspected trace(s) contain error spans; correlate trace IDs with error logs (Loki / OpenSearch) over ${from}..${to}.`);
   }
   if (timeoutPropagationDetected) {
     correlatedSignals.push('Timeout propagation detected from child dependency spans to parent callers.');
@@ -503,8 +516,8 @@ export function analyzeTempoTraceDetail(
           hasErrorTag ||
           httpStatus >= 500;
 
-        const isDb = attrs.some((a) => a.key === 'db.system' || a.key === 'db.statement');
-        const isExternal = attrs.some((a) => a.key === 'http.url' || a.key === 'rpc.service' || a.key === 'peer.service');
+        const isDb = attrs.some((a) => a.key === 'db.system' || a.key === 'db.system.name' || a.key === 'db.statement' || a.key === 'db.query.text');
+        const isExternal = attrs.some((a) => a.key === 'http.url' || a.key === 'url.full' || a.key === 'rpc.service' || a.key === 'peer.service' || a.key === 'server.address');
 
         const norm: NormalizedSpan = {
           spanId,
@@ -572,11 +585,12 @@ export function analyzeTempoTraceDetail(
   const edgeCounter = new Map<string, { parent: string; child: string; callCount: number; errorCount: number; durations: number[] }>();
   const serviceAgg = new Map<string, { durations: number[]; errorCount: number }>();
 
-  // Detect retry bursts: >= 3 spans under same parent+operation
+  // Detect retry bursts: >= 2 sibling spans under same parent+service+normalizedOp or explicit attempt/retry naming
   const siblingRetryCounts = new Map<string, number>();
   for (const s of flatSpans) {
     if (s.parentSpanId) {
-      const k = `${s.parentSpanId}::${s.serviceName}::${s.opName}`;
+      const normOp = s.opName.replace(/\s*\(attempt\s*\d+\)|\s*#\d+|\s*retry\s*\d*/gi, '').trim().toLowerCase();
+      const k = `${s.parentSpanId}::${s.serviceName}::${normOp}`;
       siblingRetryCounts.set(k, (siblingRetryCounts.get(k) ?? 0) + 1);
     }
   }
@@ -621,8 +635,11 @@ export function analyzeTempoTraceDetail(
       }
     }
 
-    const retryKey = s.parentSpanId ? `${s.parentSpanId}::${s.serviceName}::${s.opName}` : '';
-    const isRetrySuspected = Boolean(retryKey && (siblingRetryCounts.get(retryKey) ?? 0) >= 3);
+    const normOp = s.opName.replace(/\s*\(attempt\s*\d+\)|\s*#\d+|\s*retry\s*\d*/gi, '').trim().toLowerCase();
+    const retryKey = s.parentSpanId ? `${s.parentSpanId}::${s.serviceName}::${normOp}` : '';
+    const isRetrySuspected =
+      Boolean(retryKey && (siblingRetryCounts.get(retryKey) ?? 0) >= 2) ||
+      /\battempt\s*[2-9]\b|\bretry\b/i.test(s.opName);
     if (isRetrySuspected) {
       retrySpanCount += 1;
     }

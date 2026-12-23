@@ -17,7 +17,13 @@ jest.mock('@grafana/llm', () => ({
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
-  PluginPage: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PluginPage: ({ children, subTitle, actions }: { children: React.ReactNode; subTitle?: React.ReactNode; actions?: React.ReactNode }) => (
+    <div>
+      {subTitle && <div>{subTitle}</div>}
+      {actions}
+      {children}
+    </div>
+  ),
   getBackendSrv: () => ({
     get: jest.fn().mockResolvedValue([]),
     fetch: jest.fn(),
@@ -58,6 +64,9 @@ describe('Components/App', () => {
       </MemoryRouter>
     );
 
-    await waitFor(() => expect(getByText(/Grafana AI Doctor — Overview/i)).toBeInTheDocument(), { timeout: 3000 });
+    await waitFor(
+      () => expect(getByText(/Real-time diagnostic telemetry from your Grafana instance/i)).toBeInTheDocument(),
+      { timeout: 3000 }
+    );
   });
 });

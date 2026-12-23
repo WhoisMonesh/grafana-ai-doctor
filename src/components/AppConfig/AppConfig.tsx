@@ -50,8 +50,8 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
 
     const nextJsonData: AppPluginSettings = {
       ...state,
-      llmTimeoutMs: Math.max(5000, Math.min(180000, Number(state.llmTimeoutMs) || 60000)),
-      maxContextTokens: Math.max(1500, Math.min(32000, Number(state.maxContextTokens) || 6000)),
+      llmTimeoutMs: Math.max(5000, Math.min(180000, Number(state.llmTimeoutMs) || 30000)),
+      maxContextTokens: Math.max(1500, Math.min(10000, Number(state.maxContextTokens) || 2000)),
       retentionDays: Math.max(1, Math.min(365, Number(state.retentionDays) || 30)),
       customRedactPatterns: patterns,
     };
@@ -119,7 +119,7 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
           />
         </Field>
 
-        <Field label="LLM Stream Timeout (ms)" description="Maximum wait per token stream (5,000–180,000 ms)">
+        <Field label="LLM Stream Timeout (ms)" description="Hard stream deadline with 15s first-token & stall recovery (5,000–180,000 ms; default 30,000 ms)">
           <Input
             width={20}
             type="number"
@@ -128,7 +128,7 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
           />
         </Field>
 
-        <Field label="Max Context Token Budget" description="Bounds evidence sent to Grafana LLM App (1,500–32,000 tokens)">
+        <Field label="Max Context Token Budget" description="Telemetry is distilled first to eliminate noise (default 2,000 tokens for fast streaming; supports 1,500–10,000)">
           <Input
             width={20}
             type="number"

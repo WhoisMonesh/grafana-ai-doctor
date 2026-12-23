@@ -14,7 +14,7 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { discoverPrometheusMetrics } from '../features/metrics-analysis/metricsIntelligence';
-import { discoverLokiLabels, discoverLokiLabelValues } from '../features/logs-analysis/logsIntelligence';
+import { discoverLogLabelsForDatasource, discoverLogLabelValuesForDatasource } from '../features/logs-analysis/logsIntelligence';
 import {
   discoverServicesAcrossSources,
   LogsMetricsCorrelationResult,
@@ -178,18 +178,35 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
       });
     }
 
-    if (lDs && lDs.type.toLowerCase().includes('loki')) {
-      void discoverLokiLabels(lDs.uid, fromRange, toRange).then((labels) => {
+    if (lDs) {
+      void discoverLogLabelsForDatasource(lDs.uid, lDs.type, fromRange, toRange).then((labels) => {
         if (!active) {
           return;
         }
         setLogLabels(labels);
-        const preferred = ['service_name', 'service', 'app', 'namespace', 'job', 'container'].find((l) => labels.includes(l)) || labels[0] || '';
+        const preferred =
+          [
+            'resource.service.name',
+            'Attributes.service.name',
+            'service.name',
+            'service_name',
+            'service',
+            'app',
+            'Attributes.host.name',
+            'host.name',
+            'host',
+            'namespace',
+            'k8s.namespace.name',
+            'job',
+            'container',
+          ].find((l) => labels.includes(l)) ||
+          labels[0] ||
+          '';
         setSelectedLogLabel((prev) => (prev && labels.includes(prev) ? prev : preferred));
       });
     }
 
-    void discoverServicesAcrossSources(metricsUid, logsUid, fromRange, toRange)
+    void discoverServicesAcrossSources(metricsUid, logsUid, fromRange, toRange, lDs?.type || 'loki')
       .then((ctx) => {
         if (active) {
           setDiscoveredServices(ctx.services);
@@ -207,11 +224,12 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
   }, [datasources, fromRange, logsUid, metricsUid, toRange]);
 
   useEffect(() => {
-    if (!logsUid || !selectedLogLabel) {
+    const lDs = datasources.find((d) => d.uid === logsUid);
+    if (!logsUid || !selectedLogLabel || !lDs) {
       return;
     }
     let active = true;
-    void discoverLokiLabelValues(logsUid, selectedLogLabel, fromRange, toRange).then((vals) => {
+    void discoverLogLabelValuesForDatasource(logsUid, lDs.type, selectedLogLabel, fromRange, toRange).then((vals) => {
       if (active) {
         setLogLabelValues(vals);
         setSelectedLogLabelValue((prev) => (prev && vals.includes(prev) ? prev : ''));
@@ -220,7 +238,7 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     return () => {
       active = false;
     };
-  }, [fromRange, logsUid, selectedLogLabel, toRange]);
+  }, [datasources, fromRange, logsUid, selectedLogLabel, toRange]);
 
   const runAnalysis = useCallback(async () => {
     const mDs = datasources.find((d) => d.uid === metricsUid);
@@ -253,7 +271,7 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
         dashboardUid: dashboardUid || undefined,
         panelId: panelId !== 'all' && !Number.isNaN(Number(panelId)) ? Number(panelId) : undefined,
         selectedMetricName: selectedMetricName || undefined,
-        logLabelName: selectedLogLabel || undefined,
+        logLabelName: mode === 'advanced' || selectedLogLabelValue ? selectedLogLabel || undefined : undefined,
         logLabelValue: selectedLogLabelValue || undefined,
         service,
         environment,
@@ -328,8 +346,8 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
           },
           deterministicFindings: fallbackDiag,
           modelTier: settings?.preferredModel ?? 'base',
-          timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 10000,
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
           redactionPolicy,
         },
         fallbackDiag,
@@ -439,24 +457,20 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
   const traceSources = datasources.filter((d) => TRACE_TYPES.some((t) => d.type.toLowerCase().includes(t)));
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Synchronized time-series correlation across cloud & on-prem hosts, lag analysis, deployment regression detection, and evidence-grounded AI synthesis"
+      actions={
+        <Stack direction="row" gap={1}>
+          <Button size="sm" variant={mode === 'automatic' ? 'primary' : 'secondary'} onClick={() => setMode('automatic')}>
+            Automatic Mode
+          </Button>
+          <Button size="sm" variant={mode === 'advanced' ? 'primary' : 'secondary'} onClick={() => setMode('advanced')}>
+            Advanced Query Mode
+          </Button>
+        </Stack>
+      }
+    >
       <div className={s.pageContainer} data-testid="logs-metrics-correlation-page">
-        <div className={s.cardHeader}>
-          <div>
-            <h2 style={{ margin: 0 }}>Logs + Metrics Correlation Workspace</h2>
-            <span className={s.muted}>
-              Synchronized time-series correlation, cross-correlation lag analysis, deployment regression detection, and evidence-grounded AI synthesis
-            </span>
-          </div>
-          <Stack direction="row" gap={1}>
-            <Button size="sm" variant={mode === 'automatic' ? 'primary' : 'secondary'} onClick={() => setMode('automatic')}>
-              Automatic Mode
-            </Button>
-            <Button size="sm" variant={mode === 'advanced' ? 'primary' : 'secondary'} onClick={() => setMode('advanced')}>
-              Advanced Query Mode
-            </Button>
-          </Stack>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}

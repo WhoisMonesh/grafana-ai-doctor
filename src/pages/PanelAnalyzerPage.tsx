@@ -17,6 +17,7 @@ import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { analyzeDashboardSnapshot, inspectPanel } from '../features/dashboard-analysis/healthScoreEngine';
 import { buildDeterministicDiagnosticOutput } from '../services/analysis/deterministicFallback';
+import { EnrichedSnapshotSignals, enrichSnapshotWithCorrelatedSignals } from '../services/correlation/dashboardSignalEnricher';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
 import { getActivePanelExtensionContext } from '../services/dashboard/extensionBridge';
 import { summarizeDataFrames } from '../services/datasource/datasourceService';
@@ -56,6 +57,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [activePanel, setActivePanel] = useState<PanelSnapshot | null>(null);
   const [panelFindings, setPanelFindings] = useState<PanelDiagnosticFinding[]>([]);
+  const [correlatedSignals, setCorrelatedSignals] = useState<EnrichedSnapshotSignals | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
@@ -162,14 +164,23 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
       }
 
       const findings = inspectPanel(foundPanel);
+      const signals = await enrichSnapshotWithCorrelatedSignals(fullSnap, redactionPolicy, {
+        panelId: foundPanel.id,
+      });
       setSnapshot(fullSnap);
       setActivePanel(foundPanel);
       setPanelFindings(findings);
+      setCorrelatedSignals(signals);
 
-      const singlePanelDiag = analyzeDashboardSnapshot({ ...fullSnap, panels: [foundPanel] });
+      const singlePanelDiag = analyzeDashboardSnapshot({ ...fullSnap, panels: [foundPanel] }, { includeCoverageGaps: false });
       const fallback = buildDeterministicDiagnosticOutput(
         singlePanelDiag,
-        `Panel troubleshooting report for "${foundPanel.title}".`
+        `Panel troubleshooting report for "${foundPanel.title}".`,
+        {
+          logsResult: signals.logsResult,
+          tracesResult: signals.tracesResult,
+          entityFilter: signals.extractedEntities[0],
+        }
       );
       const llmReady = Boolean(status.llm?.enabled && status.llm?.ok);
 
@@ -179,6 +190,8 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
           taskType: 'panel',
           evidencePayload: {
             dashboard: { uid: fullSnap.uid, title: fullSnap.title, variables: fullSnap.variables },
+            extractedEntities: signals.extractedEntities,
+            dataSourcesQueried: signals.dataSourcesQueried,
             panel: {
               id: foundPanel.id,
               title: foundPanel.title,
@@ -193,22 +206,69 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
               executionStatus: foundPanel.executionStatus,
               queryErrors: foundPanel.queryErrors,
               partialQueryWarnings: foundPanel.partialQueryWarnings,
-              dataSummary: foundPanel.dataSummary,
+              dataSummary: {
+                frameCount: foundPanel.dataSummary.frameCount,
+                totalRows: foundPanel.dataSummary.totalRows,
+                nullValueCount: foundPanel.dataSummary.nullValueCount,
+                nanValueCount: foundPanel.dataSummary.nanValueCount,
+                numericStats: foundPanel.dataSummary.numericStats.slice(0, 12).map((ns) => ({
+                  fieldName: ns.fieldName,
+                  latest: ns.latest,
+                  max: ns.max,
+                  mean: ns.mean,
+                  p95: ns.p95,
+                  count: ns.count,
+                })),
+              },
             },
+            correlatedLogs: signals.logsResult
+              ? {
+                  datasource: signals.logsResult.datasourceName,
+                  queryUsed: signals.logsResult.queryUsed,
+                  totalLines: signals.logsResult.totalLinesAnalyzed,
+                  errorLines: signals.logsResult.errorLineCount,
+                  topClusters: signals.logsResult.clusters.slice(0, 6).map((c) => ({
+                    severity: c.severity,
+                    category: c.category,
+                    count: c.count,
+                    service: c.service,
+                    podOrInstance: c.podOrInstance,
+                    pattern: c.pattern,
+                    sampleLine: c.redactedExampleLine,
+                    traceIds: c.relatedTraceIds,
+                  })),
+                }
+              : null,
+            correlatedTraces: signals.tracesResult
+              ? {
+                  datasource: signals.tracesResult.datasourceName,
+                  tracesAnalyzed: signals.tracesResult.tracesAnalyzed,
+                  failedTraces: signals.tracesResult.failedTracesCount,
+                  originService: signals.tracesResult.originService,
+                  correlatedSignals: signals.tracesResult.correlatedSignals.slice(0, 6),
+                  topSpanIssues: signals.tracesResult.spanIssues.slice(0, 6),
+                }
+              : null,
             relatedPanels: fullSnap.panels
               .filter((p) => p.id !== foundPanel.id)
-              .slice(0, 8)
+              .slice(0, 6)
               .map((p) => ({
                 id: p.id,
                 title: p.title,
                 status: p.executionStatus,
-                topSeries: p.dataSummary.numericStats[0],
+                topSeries: p.dataSummary.numericStats[0]
+                  ? {
+                      fieldName: p.dataSummary.numericStats[0].fieldName,
+                      latest: p.dataSummary.numericStats[0].latest,
+                      max: p.dataSummary.numericStats[0].max,
+                    }
+                  : undefined,
               })),
           },
           deterministicFindings: findings,
           modelTier: settings?.preferredModel ?? 'base',
-          timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 10000,
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
           redactionPolicy,
         },
         fallback,
@@ -253,6 +313,8 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
       confidence: streamState.structured.confidence,
       findings: panelFindings,
       anomalies: [],
+      evidenceRegistry: correlatedSignals?.evidenceRecords ?? [],
+      correlations: correlatedSignals?.correlationLinks ?? [],
       diagnosis: streamState.structured,
       remediations: streamState.structured.recommendedFixes,
       verificationSteps: streamState.structured.verificationSteps,
@@ -264,14 +326,10 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
   };
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Inspect panel configuration, queries, transformations, units, thresholds, labeled data frames, and correlated logs/traces"
+    >
       <div className={s.pageContainer} data-testid="panel-analyzer-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Panel Analyzer</h2>
-          <span className={s.muted}>
-            Inspect panel configuration, queries, transformations, units, thresholds, labeled data frames, and deep-dive fixes
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}
@@ -397,10 +455,10 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                     const pctVal =
                       isPct && ns.latest !== null
                         ? activePanel.unit === 'percentunit'
-                          ? ns.latest * 100
+                          ? Number((ns.latest * 100).toFixed(2))
                           : ns.latest
                         : null;
-                    if (pctVal !== null && pctVal >= 0 && pctVal <= 105) {
+                    if (isPct && pctVal !== null && pctVal >= 0 && pctVal <= 105) {
                       return (
                         <CapacityBar
                           key={idx}
@@ -422,7 +480,7 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
                           flexWrap: 'wrap',
                         }}
                       >
-                        <code>{ns.fieldName}</code>
+                        <code style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', flex: '1 1 auto', minWidth: 0 }}>{ns.fieldName}</code>
                         <span className={s.muted}>
                           latest={ns.latest ?? 'N/A'} • max={ns.max ?? 'N/A'} • p95={ns.p95 ?? 'N/A'} • mean={ns.mean ?? 'N/A'} • min={ns.min ?? 'N/A'} ({ns.count} pts)
                         </span>
@@ -440,6 +498,15 @@ export const PanelAnalyzerPage: React.FC<PanelAnalyzerPageProps> = ({ settings }
               llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
               redactionPolicy={redactionPolicy}
               modelTier={settings?.preferredModel ?? 'base'}
+              reportMeta={{
+                title: `Panel Analysis: ${activePanel.title}`,
+                dashboardTitle: snapshot?.title,
+                dashboardUid: snapshot?.uid,
+                panelTitle: activePanel.title,
+                panelId: activePanel.id,
+                timeRange: activePanel.timeRange,
+                mcpUsed: Boolean(status.mcp?.connected),
+              }}
             />
           </>
         )}

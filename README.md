@@ -2,7 +2,7 @@
   <img src="src/img/logo.svg" alt="Grafana AI Doctor logo" width="96" height="96" />
 </p>
 
-<h1 align="center">Grafana AI Doctor v2.1.0 — Advanced Correlation Intelligence</h1>
+<h1 align="center">Grafana AI Doctor v2.2.0 — Real-Time OTel, OpenSearch &amp; Fast Correlation Intelligence</h1>
 
 <p align="center">
   Synchronized Logs + Metrics correlation, statistical cross-correlation lag analysis, Golden Signals &amp; SLO burn rate, deployment regression detection, multi-signal incident grouping, and evidence-backed RCA for Grafana.

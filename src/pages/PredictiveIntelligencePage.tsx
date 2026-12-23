@@ -28,13 +28,14 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
 
   useEffect(() => {
     void Promise.all([listDashboards('', 60), listDatasourcesWithHealth(false)]).then(([dList, dsList]) => {
+      const metricDs = dsList.filter((d) => /prometheus|mimir|victoriametrics|influx|graphite|cloudwatch/i.test(d.type));
       setDashboards(dList);
-      setDatasources(dsList.filter((d) => /prometheus|mimir|influx|graphite|cloudwatch/i.test(d.type)));
+      setDatasources(metricDs);
       if (dList.length > 0) {
         setDashboardUid(dList[0].uid);
       }
-      if (dsList.length > 0) {
-        setDsUid(dsList[0].uid);
+      if (metricDs.length > 0) {
+        setDsUid(metricDs[0].uid);
       }
     });
   }, []);
@@ -80,14 +81,10 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
   };
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Statistical Ordinary Least Squares (OLS) linear trend forecasting with R² quality gates and 95% prediction intervals. Unreliable/noisy series are explicitly suppressed."
+    >
       <div className={s.pageContainer} data-testid="predictive-intelligence-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Predictive Intelligence</h2>
-          <span className={s.muted}>
-            Statistical Ordinary Least Squares (OLS) linear trend forecasting with R² quality gates and 95% prediction intervals. Unreliable/noisy series are explicitly suppressed.
-          </span>
-        </div>
 
         <div className={s.card}>
           <InlineFieldRow>
@@ -99,7 +96,15 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
                   { label: 'Metric Query', value: 'query' },
                 ]}
                 value={sourceMode}
-                onChange={(opt) => setSourceMode((opt?.value as 'dashboard' | 'query') || 'dashboard')}
+                onChange={(opt) => {
+                  const next = (opt?.value as 'dashboard' | 'query') || 'dashboard';
+                  setSourceMode(next);
+                  setError(null);
+                  setForecasts([]);
+                  if (next === 'query' && !dsUid && datasources.length > 0) {
+                    setDsUid(datasources[0].uid);
+                  }
+                }}
               />
             </InlineField>
             {sourceMode === 'dashboard' ? (
@@ -130,6 +135,7 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
               <Combobox
                 width={14}
                 options={[
+                  { label: 'Last 1h', value: 'now-1h' },
                   { label: 'Last 3h', value: 'now-3h' },
                   { label: 'Last 6h', value: 'now-6h' },
                   { label: 'Last 24h', value: 'now-24h' },
@@ -175,7 +181,11 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
                   <Stack direction="row" gap={1}>
                     <Badge text={`R²=${fc.rSquared}`} color="blue" />
                     <Badge
-                      text={fc.dataQuality.replace(/_/g, ' ')}
+                      text={
+                        fc.dataQuality === 'suppressed_insufficient_history' && fc.suppressedReason?.includes('R²')
+                          ? 'suppressed (low linear fit)'
+                          : fc.dataQuality.replace(/_/g, ' ')
+                      }
                       color={fc.dataQuality === 'reliable' ? 'green' : fc.dataQuality === 'low_confidence' ? 'orange' : 'red'}
                     />
                     {fc.estimatedThresholdBreachHours !== null && (

@@ -5,6 +5,7 @@ import {
 } from '../../features/metrics-analysis/metricsIntelligence';
 import { generatePredictiveForecasts } from '../../features/predictive/predictiveEngine';
 import { groupCorrelatedIncidents } from './incidentGrouping';
+import { normalizeTelemetryLabels } from './labelNormalizer';
 import {
   alignSeriesIntoBuckets,
   computeCrossCorrelationWithLag,
@@ -161,5 +162,51 @@ describe('Grafana AI Doctor v2.1.0 — Statistical Correlation, Predictive OLS &
     );
     expect(cands.some((c) => c.query.includes('http_requests_total'))).toBe(true);
     expect(cands.every((c) => !/rate\(\s*\{/.test(c.query))).toBe(true);
+  });
+
+  test('On-prem Linux & Windows exporter metrics and host identity labels are discovered and normalized', () => {
+    expect(categorizeMetricName('node_cpu_seconds_total')).toBe('cpu');
+    expect(categorizeMetricName('windows_logical_disk_free_bytes')).toBe('disk');
+    expect(categorizeMetricName('node_systemd_unit_state')).toBe('errors');
+    expect(categorizeMetricName('windows_service_state')).toBe('errors');
+
+    const onPremQueries = buildCandidateQueriesForDatasource(
+      'prometheus',
+      new Set([
+        'node_cpu_seconds_total',
+        'node_memory_MemAvailable_bytes',
+        'node_memory_MemTotal_bytes',
+        'node_filesystem_avail_bytes',
+        'node_filesystem_size_bytes',
+        'node_systemd_unit_state',
+        'windows_cpu_time_total',
+        'windows_os_physical_memory_free_bytes',
+        'windows_cs_physical_memory_bytes',
+        'windows_logical_disk_free_bytes',
+        'windows_logical_disk_size_bytes',
+        'windows_service_state',
+      ])
+    );
+    expect(onPremQueries.some((q) => q.title.includes('Linux Host CPU'))).toBe(true);
+    expect(onPremQueries.some((q) => q.title.includes('Linux Host Memory'))).toBe(true);
+    expect(onPremQueries.some((q) => q.title.includes('Failed Linux Systemd'))).toBe(true);
+    expect(onPremQueries.some((q) => q.title.includes('Windows Server CPU'))).toBe(true);
+    expect(onPremQueries.some((q) => q.title.includes('Windows Logical Disk'))).toBe(true);
+    expect(onPremQueries.some((q) => q.title.includes('Windows Service State'))).toBe(true);
+
+    const winNorm = normalizeTelemetryLabels({
+      computer: 'WIN-CREDITS-01',
+      exported_host: '10.24.8.15:9182',
+      volume: 'Z:',
+    });
+    expect(winNorm.hostname).toBe('WIN-CREDITS-01');
+    expect(winNorm.instance).toBe('10.24.8.15:9182');
+    expect(winNorm.resourceAttributes.volume).toBe('Z:');
+
+    const linuxNorm = normalizeTelemetryLabels({
+      nodename: 'srv-db-prod-02',
+      'agent.hostname': 'srv-db-prod-02.corp.local',
+    });
+    expect(linuxNorm.hostname).toBe('srv-db-prod-02');
   });
 });

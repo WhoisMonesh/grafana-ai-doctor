@@ -166,8 +166,8 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
             },
             deterministicFindings: fallback,
             modelTier: settings?.preferredModel ?? 'base',
-            timeoutMs: settings?.llmTimeoutMs ?? 60000,
-            maxContextTokens: settings?.maxContextTokens ?? 10000,
+            timeoutMs: settings?.llmTimeoutMs ?? 30000,
+            maxContextTokens: settings?.maxContextTokens ?? 2000,
             redactionPolicy,
           },
           fallback,
@@ -210,14 +210,10 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
   };
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Inspect Tempo & Jaeger slow spans, failed spans, per-service P95 breakdown, DB/external bottlenecks, and TraceQL filters"
+    >
       <div className={s.pageContainer} data-testid="traces-intelligence-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Trace Intelligence</h2>
-          <span className={s.muted}>
-            Inspect Tempo & Jaeger slow spans, failed spans, per-service P95 breakdown, DB/external bottlenecks, and TraceQL filters
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}

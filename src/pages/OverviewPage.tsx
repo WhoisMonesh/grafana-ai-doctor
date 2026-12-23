@@ -95,24 +95,20 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
         : 'Unavailable (No checks run)';
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Real-time diagnostic telemetry from your Grafana instance, datasources, and saved investigations"
+      actions={
+        <Stack direction="row" gap={1}>
+          <Button variant="secondary" icon="sync" onClick={() => void Promise.all([status.refresh(), loadOverviewData()])}>
+            Refresh Status
+          </Button>
+          <LinkButton icon="apps" href={`${PLUGIN_BASE_URL}/${ROUTES.Dashboards}`}>
+            Analyze Dashboard
+          </LinkButton>
+        </Stack>
+      }
+    >
       <div className={s.pageContainer} data-testid="ai-overview-page">
-        <div className={s.cardHeader}>
-          <div>
-            <h2 style={{ margin: 0 }}>Grafana AI Doctor — Overview</h2>
-            <span className={s.muted}>
-              Real-time diagnostic telemetry from your Grafana instance, datasources, and saved investigations
-            </span>
-          </div>
-          <Stack direction="row" gap={1}>
-            <Button variant="secondary" icon="sync" onClick={() => void Promise.all([status.refresh(), loadOverviewData()])}>
-              Refresh Status
-            </Button>
-            <LinkButton icon="apps" href={`${PLUGIN_BASE_URL}/${ROUTES.Dashboards}`}>
-              Analyze Dashboard
-            </LinkButton>
-          </Stack>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}

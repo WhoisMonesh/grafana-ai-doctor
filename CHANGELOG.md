@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 (2026-12-23) — Fast LLM Execution, OpenSearch ECS & On-Prem Intelligence
+
+- **Fast Single-Shot LLM Execution & 5k–10k Token Optimization (`llmService.ts`, `useDiagnosticStream.ts`, `dashboardSignalEnricher.ts`)**: Added priority-ranked semantic distillation (`distillTelemetryPayload`, `distillDeterministicFindings`, `extractOverflowTailDigest`) and a compact `<diagnostic_json>` output contract with `max_tokens: 2000` headroom and resilient first-token/chunk watchdogs — cutting analysis latency to ~4–6s across 5k–10k budgets with zero browser hangs or JSON truncation.
+- **OpenSearch & OpenTelemetry ECS Support (`logsIntelligence.ts`, `metricsIntelligence.ts`, `tracesIntelligence.ts`, `logsMetricsEngine.ts`)**: Added full support for OpenSearch `grafana-opensearch-datasource` ECS & OTel log schemas (`Body.value`, `SeverityText`, `Attributes.*.keyword`), `hostmetrics` (`system_filesystem_*`, `system_cpu_*`, `system_memory_*`) discovery, and host/IP/mount/volume entity correlation.
+- **UI & Report Polish (`reportExporter.ts`, `DiagnosticResultView.tsx`, `HealthScoreCard.tsx`, pages)**: Fixed `PDF / Print` export via isolated hidden `iframe.srcdoc`, eliminated duplicate `<PluginPage>` headings across all navigation routes, exposed live prompt token estimates after completion, and prevented `-10` Health Score badges from wrapping.
+
 ## 2.1.1 (2026-12-22)
 
 - **Metrics Intelligence Auto-Population (`MetricsIntelligencePage.tsx`, `metricsIntelligence.ts`)**: Automatically discovers Prometheus/Mimir/VictoriaMetrics metric names (bounded `/label/__name__/values`, unbounded fallback, and `/metadata` keys), populates a searchable **Discovered Metric** Combobox immediately on data source selection, and auto-executes Golden Signals + diagnostic checks.

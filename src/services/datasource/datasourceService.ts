@@ -241,6 +241,7 @@ export async function executePanelQueries(
       resolvedDsType && /sql|postgres|mysql|mssql|clickhouse|sqlite|snowflake|bigquery/i.test(resolvedDsType)
     );
     const isLoki = Boolean(resolvedDsType && resolvedDsType.toLowerCase().includes('loki'));
+    const isOpenSearch = Boolean(resolvedDsType && /opensearch|elastic/i.test(resolvedDsType));
     const isExpr = resolvedDsUid === '__expr__' || resolvedDsType === '__expr__';
 
     const payload: Record<string, unknown> = {
@@ -256,7 +257,7 @@ export async function executePanelQueries(
     };
 
     if (!isExpr) {
-      if (interpolatedExpr && payload.expr === undefined && !isSql) {
+      if (interpolatedExpr && payload.expr === undefined && !isSql && !isOpenSearch) {
         payload.expr = interpolatedExpr;
       }
       if (interpolatedExpr && payload.query === undefined && !resolvedDsType?.toLowerCase().includes('prom')) {
@@ -269,6 +270,17 @@ export async function executePanelQueries(
         payload.queryType = payload.queryType || 'range';
         payload.maxLines = payload.maxLines || maxLines;
         payload.direction = payload.direction || 'backward';
+      }
+      if (isOpenSearch) {
+        delete payload.expr;
+        payload.queryType = payload.queryType || 'lucene';
+        payload.timeField = payload.timeField || '@timestamp';
+        if (payload.query === undefined) {
+          payload.query = interpolatedExpr || '*';
+        }
+        if (!Array.isArray(payload.metrics) || payload.metrics.length === 0) {
+          payload.metrics = [{ id: '1', type: 'logs', settings: { limit: String(maxLines) } }];
+        }
       }
       if (payload.scenarioId === 'csv_metric_values' && payload.csvValues && !payload.stringInput) {
         payload.stringInput = payload.csvValues;

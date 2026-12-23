@@ -163,10 +163,22 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
           baseMean !== null && baseMean !== 0
             ? Number((((curStat.mean - baseMean) / Math.abs(baseMean)) * 100).toFixed(2))
             : null;
+        const seriesCtxLower = `${p.title} ${curStat.fieldName} ${p.unit || ''}`.toLowerCase();
+        const isLatencyOrTrace =
+          p.type === 'traces' ||
+          p.unit === 'ms' ||
+          p.unit === 's' ||
+          /latency|duration|response_time|p95|p99|trace|span/.test(seriesCtxLower);
+        const isFreeMetric = /\bfree\b|\bavail(able)?\b|\bremaining\b/.test(seriesCtxLower) && !/\bused\b/.test(seriesCtxLower);
+        const isResourceSeries =
+          !isLatencyOrTrace &&
+          !isFreeMetric &&
+          (p.unit === 'percent' ||
+            /cpu|mem|ram|disk|fs|filesystem|volume|drive|mount|storage|space|saturation|util|pool|conn/.test(seriesCtxLower));
         const satNote =
-          curStat.latest !== null && curStat.latest >= 95
+          isResourceSeries && curStat.latest !== null && curStat.latest >= 95 && curStat.latest <= 100.5
             ? `CRITICAL saturation (${curStat.latest})`
-            : curStat.latest !== null && curStat.latest >= 85
+            : isResourceSeries && curStat.latest !== null && curStat.latest >= 85 && curStat.latest <= 100.5
               ? `High utilization (${curStat.latest})`
               : changePct !== null && Math.abs(changePct) >= 25
                 ? `Significant shift (${changePct > 0 ? '+' : ''}${changePct}%) vs baseline`
@@ -213,7 +225,7 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
   }
   if (params.logsResult) {
     crossSignalNotes.push(
-      `Loki logs (${params.logsResult.totalLinesAnalyzed} lines): ${params.logsResult.errorLineCount} error/warn lines grouped into ${params.logsResult.clusters.length} pattern(s).`
+      `${params.logsResult.datasourceName || 'Log telemetry'} (${params.logsResult.totalLinesAnalyzed} lines): ${params.logsResult.errorLineCount} error/warn lines grouped into ${params.logsResult.clusters.length} pattern(s).`
     );
   }
   if (params.tracesResult) {
@@ -233,7 +245,7 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
     summary:
       crossSignalNotes.length > 0
         ? crossSignalNotes.join(' ')
-        : 'No supplementary Loki/Tempo data sources matched or configured; analysis grounded in panel metrics, labels, and statistical checks.',
+        : 'No supplementary Logs/Traces data sources matched or configured; analysis grounded in panel metrics, labels, and statistical checks.',
     evidenceRefs: anomalyList.map((a) => a.id),
   });
 
@@ -329,10 +341,10 @@ export async function executeStructuredRcaWorkflow(params: RunRcaParams): Promis
   const freshness = evaluateDataFreshness(allFrames, params.from, params.to, allErrors);
   const missingSignals: string[] = [];
   if (!params.logsResult) {
-    missingSignals.push('Loki logs (not queried or unavailable)');
+    missingSignals.push('Log telemetry (not queried or unavailable)');
   }
   if (!params.tracesResult) {
-    missingSignals.push('Tempo traces (not queried or unavailable)');
+    missingSignals.push('Distributed traces (not queried or unavailable)');
   }
   const collectionMetadata: TelemetryCollectionMetadata = buildEmptyCollectionMetadata({
     collectedAt: startedAt,

@@ -16,12 +16,14 @@ import {
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
+import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
 import { analyzeDashboardSnapshot } from '../features/dashboard-analysis/healthScoreEngine';
 import { buildDeterministicDiagnosticOutput } from '../services/analysis/deterministicFallback';
+import { EnrichedSnapshotSignals, enrichSnapshotWithCorrelatedSignals } from '../services/correlation/dashboardSignalEnricher';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
 import { listDashboards, saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { AppPluginSettings, DashboardDiagnosticResult, DashboardSummaryItem, InvestigationReport } from '../types';
+import { AppPluginSettings, DashboardDiagnosticResult, DashboardSummaryItem, DetectedAnomaly, InvestigationReport } from '../types';
 import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { HealthScoreCard } from '../components/HealthScoreCard';
@@ -47,6 +49,8 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
   const [collecting, setCollecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [diagnosticResult, setDiagnosticResult] = useState<DashboardDiagnosticResult | null>(null);
+  const [detectedAnomalies, setDetectedAnomalies] = useState<DetectedAnomaly[]>([]);
+  const [correlatedSignals, setCorrelatedSignals] = useState<EnrichedSnapshotSignals | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
@@ -90,9 +94,25 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
         toOverride: toRange || 'now',
       });
       const result = analyzeDashboardSnapshot(snapshot);
-      setDiagnosticResult(result);
+      const anomalyCfg = getAnomalyConfig(settings?.anomalySensitivity ?? 'medium', 60);
+      const anomaliesFound = snapshot.panels
+        .filter((p) => p.type !== 'logs' && p.type !== 'traces')
+        .flatMap((p) => detectAnomaliesInFrames(p.frames, anomalyCfg, p.title, p.unit));
 
-      const fallback = buildDeterministicDiagnosticOutput(result);
+      const signals = await enrichSnapshotWithCorrelatedSignals(snapshot, redactionPolicy, {
+        anomalies: anomaliesFound,
+      });
+
+      setDiagnosticResult(result);
+      setDetectedAnomalies(anomaliesFound);
+      setCorrelatedSignals(signals);
+
+      const fallback = buildDeterministicDiagnosticOutput(result, undefined, {
+        anomalies: anomaliesFound,
+        logsResult: signals.logsResult,
+        tracesResult: signals.tracesResult,
+        entityFilter: signals.extractedEntities[0],
+      });
       const llmReady = Boolean(status.llm?.enabled && status.llm?.ok);
 
       startStream(
@@ -106,6 +126,8 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
             timeRange: snapshot.timeRange,
             variables: snapshot.variables,
             annotationsCount: snapshot.annotations.length,
+            extractedEntities: signals.extractedEntities,
+            dataSourcesQueried: signals.dataSourcesQueried,
             panels: snapshot.panels.map((p) => ({
               id: p.id,
               title: p.title,
@@ -116,11 +138,57 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
               queryErrors: p.queryErrors,
               partialQueryWarnings: p.partialQueryWarnings,
               dataSummary: {
-                ...p.dataSummary,
-                numericStats: p.dataSummary.numericStats.slice(0, 12),
+                frameCount: p.dataSummary.frameCount,
+                totalRows: p.dataSummary.totalRows,
+                nullValueCount: p.dataSummary.nullValueCount,
+                nanValueCount: p.dataSummary.nanValueCount,
+                numericStats: p.dataSummary.numericStats.slice(0, 8).map((ns) => ({
+                  fieldName: ns.fieldName,
+                  latest: ns.latest,
+                  max: ns.max,
+                  mean: ns.mean,
+                  p95: ns.p95,
+                  count: ns.count,
+                })),
               },
               unit: p.unit,
               thresholdsSummary: p.thresholdsSummary,
+            })),
+            correlatedLogs: signals.logsResult
+              ? {
+                  datasource: signals.logsResult.datasourceName,
+                  queryUsed: signals.logsResult.queryUsed,
+                  totalLines: signals.logsResult.totalLinesAnalyzed,
+                  errorLines: signals.logsResult.errorLineCount,
+                  topClusters: signals.logsResult.clusters.slice(0, 8).map((c) => ({
+                    severity: c.severity,
+                    category: c.category,
+                    count: c.count,
+                    service: c.service,
+                    podOrInstance: c.podOrInstance,
+                    pattern: c.pattern,
+                    sampleLine: c.redactedExampleLine,
+                    traceIds: c.relatedTraceIds,
+                    firstSeen: c.firstSeen,
+                    lastSeen: c.lastSeen,
+                  })),
+                }
+              : null,
+            correlatedTraces: signals.tracesResult
+              ? {
+                  datasource: signals.tracesResult.datasourceName,
+                  tracesAnalyzed: signals.tracesResult.tracesAnalyzed,
+                  failedTraces: signals.tracesResult.failedTracesCount,
+                  originService: signals.tracesResult.originService,
+                  correlatedSignals: signals.tracesResult.correlatedSignals.slice(0, 6),
+                  topSpanIssues: signals.tracesResult.spanIssues.slice(0, 8),
+                }
+              : null,
+            crossSignalCorrelations: signals.correlationLinks.slice(0, 12).map((c) => ({
+              id: c.id,
+              strength: c.strength,
+              relationshipType: c.relationshipType,
+              reason: c.reason,
             })),
           },
           deterministicFindings: {
@@ -128,10 +196,11 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
             findings: result.findings,
             coverageGaps: result.coverageGaps,
             redundantPanelGroups: result.redundantPanelGroups,
+            crossSignalEvidenceCount: signals.evidenceRecords.length,
           },
           modelTier: settings?.preferredModel ?? 'base',
-          timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 10000,
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
           redactionPolicy,
           mcpSummary: status.mcp?.connected ? `Grafana MCP active (${status.mcp.toolCount} tools)` : undefined,
         },
@@ -166,7 +235,9 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
       confidence: streamState.structured.confidence,
       healthScore: diagnosticResult.healthScore,
       findings: diagnosticResult.findings,
-      anomalies: [],
+      anomalies: detectedAnomalies,
+      evidenceRegistry: correlatedSignals?.evidenceRecords ?? [],
+      correlations: correlatedSignals?.correlationLinks ?? [],
       diagnosis: streamState.structured,
       remediations: streamState.structured.recommendedFixes,
       verificationSteps: streamState.structured.verificationSteps,
@@ -184,14 +255,10 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
   }));
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Inspect dashboard configuration, variables, queries, labeled series frames, correlated logs/traces, and compute an explainable 0–100 health score"
+    >
       <div className={s.pageContainer} data-testid="dashboard-analyzer-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Dashboard Analyzer</h2>
-          <span className={s.muted}>
-            Inspect dashboard configuration, variables, queries, labeled series frames, and compute an explainable 0–100 health score
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}
@@ -293,6 +360,15 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
                   <li>
                     <strong>Panels inspected:</strong> {diagnosticResult.snapshot.panels.length}
                   </li>
+                  <li>
+                    <strong>Correlated Logs / Traces:</strong>{' '}
+                    {correlatedSignals?.logsResult
+                      ? `${correlatedSignals.logsResult.totalLinesAnalyzed} log lines (${correlatedSignals.logsResult.errorLineCount} errors)`
+                      : 'No logs matched'}
+                    {correlatedSignals?.tracesResult
+                      ? ` · ${correlatedSignals.tracesResult.tracesAnalyzed} traces (${correlatedSignals.tracesResult.failedTracesCount} failed)`
+                      : ''}
+                  </li>
                 </ul>
               </div>
             </div>
@@ -353,6 +429,14 @@ export const DashboardAnalyzerPage: React.FC<DashboardAnalyzerPageProps> = ({ se
               llmAvailable={Boolean(status.llm?.enabled && status.llm?.ok)}
               redactionPolicy={redactionPolicy}
               modelTier={settings?.preferredModel ?? 'base'}
+              reportMeta={{
+                title: `Dashboard Analysis: ${diagnosticResult.snapshot.title}`,
+                dashboardTitle: diagnosticResult.snapshot.title,
+                dashboardUid: diagnosticResult.snapshot.uid,
+                timeRange: diagnosticResult.snapshot.timeRange,
+                healthScore: diagnosticResult.healthScore,
+                mcpUsed: Boolean(status.mcp?.connected),
+              }}
             />
           </>
         )}

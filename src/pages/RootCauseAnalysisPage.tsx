@@ -16,7 +16,7 @@ import {
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { executeStructuredRcaWorkflow } from '../features/root-cause-analysis/rcaEngine';
-import { buildLogqlFromFilters, discoverLokiLabels, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
+import { buildLogQueryForDatasource, discoverLogLabelsForDatasource, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
 import { fetchFiringGrafanaAlerts, listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
@@ -123,7 +123,7 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
       } else if (dList.length > 0 && !selectedUid) {
         setSelectedUid(dList[0].uid);
       }
-      const loki = dsList.find((d) => d.type.toLowerCase().includes('loki'));
+      const loki = dsList.find((d) => /loki|elastic|opensearch/i.test(d.type));
       const tempo = dsList.find((d) => /tempo|jaeger/i.test(d.type));
       if (loki) {
         setSelectedLokiUid(loki.uid);
@@ -175,8 +175,8 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
       let lokiPromise = Promise.resolve(undefined as Awaited<ReturnType<typeof runLogsIntelligence>> | undefined);
       if (lokiDs) {
         lokiPromise = (async () => {
-          const labels = await discoverLokiLabels(lokiDs.uid, fromRange, toRange);
-          const query = buildLogqlFromFilters({
+          const labels = await discoverLogLabelsForDatasource(lokiDs.uid, lokiDs.type, fromRange, toRange);
+          const query = buildLogQueryForDatasource(lokiDs.type, {
             fallbackLabels: labels,
             focusPreset: 'errors',
             includeText: filterText || undefined,
@@ -293,8 +293,8 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
           },
           deterministicFindings: res.structuredDiagnosis,
           modelTier: settings?.preferredModel ?? 'base',
-          timeoutMs: settings?.llmTimeoutMs ?? 60000,
-          maxContextTokens: settings?.maxContextTokens ?? 10000,
+          timeoutMs: settings?.llmTimeoutMs ?? 30000,
+          maxContextTokens: settings?.maxContextTokens ?? 2000,
           redactionPolicy,
         },
         res.structuredDiagnosis,
@@ -372,14 +372,10 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
   const tempoSources = datasources.filter((d) => /tempo|jaeger/i.test(d.type));
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="10-step deep-dive investigation comparing affected series, labels, baseline deltas, logs, and distributed traces"
+    >
       <div className={s.pageContainer} data-testid="rca-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Root Cause Analysis Engine</h2>
-          <span className={s.muted}>
-            10-step deep-dive investigation comparing affected series, labels, baseline deltas, logs, and distributed traces
-          </span>
-        </div>
 
         <LlmStatusBanner
           loading={status.loading}
@@ -532,12 +528,14 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
               </div>
             )}
 
-            <div className={s.card} style={{ padding: '10px 12px' }}>
+            <div className={s.card} style={{ padding: '10px 12px' }} role="tablist" aria-label="RCA investigation sections">
               <Stack direction="row" gap={1} wrap>
                 {INVESTIGATION_TABS.map((tab) => (
                   <Button
                     key={tab.id}
                     size="sm"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
                     variant={activeTab === tab.id ? 'primary' : 'secondary'}
                     onClick={() => setActiveTab(tab.id)}
                   >

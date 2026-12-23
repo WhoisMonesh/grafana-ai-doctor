@@ -24,8 +24,8 @@ export enum ROUTES {
 export const DEFAULT_APP_SETTINGS = {
   enableMcp: true,
   preferredModel: 'base' as const,
-  llmTimeoutMs: 60000,
-  maxContextTokens: 6000,
+  llmTimeoutMs: 30000,
+  maxContextTokens: 2000,
   redactionEnabled: true,
   redactEmails: true,
   redactIps: false,

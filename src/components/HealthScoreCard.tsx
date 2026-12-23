@@ -35,10 +35,12 @@ export const HealthScoreCard: React.FC<{ health: DashboardHealthScore }> = ({ he
               <strong>{f.name}</strong> ({f.score}/{f.weight})
               <div className={s.muted}>{f.explanation}</div>
             </div>
-            <Badge
-              text={f.deduction > 0 ? `-${f.deduction}` : '0 deduction'}
-              color={f.deduction === 0 ? 'green' : f.deduction >= 10 ? 'red' : 'orange'}
-            />
+            <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+              <Badge
+                text={f.deduction > 0 ? `-${f.deduction}` : '0 deduction'}
+                color={f.deduction === 0 ? 'green' : f.deduction >= 10 ? 'red' : 'orange'}
+              />
+            </span>
           </div>
         ))}
       </div>

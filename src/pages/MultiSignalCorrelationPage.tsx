@@ -4,7 +4,7 @@ import { PluginPage } from '@grafana/runtime';
 import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import { groupCorrelatedIncidents } from '../services/correlation/incidentGrouping';
 import { buildCorrelatedEvidence } from '../services/correlation/correlationEngine';
-import { buildLogqlFromFilters, discoverLokiLabels, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
+import { buildLogQueryForDatasource, discoverLogLabelsForDatasource, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
@@ -88,8 +88,8 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
 
       const logsPromise = lokiDs
         ? (async () => {
-            const labels = await discoverLokiLabels(lokiDs.uid, fromRange, toRange);
-            const q = buildLogqlFromFilters({ fallbackLabels: labels, focusPreset: 'errors', includeText: serviceFilter || undefined });
+            const labels = await discoverLogLabelsForDatasource(lokiDs.uid, lokiDs.type, fromRange, toRange);
+            const q = buildLogQueryForDatasource(lokiDs.type, { fallbackLabels: labels, focusPreset: 'errors', includeText: serviceFilter || undefined });
             return runLogsIntelligence(lokiDs.uid, lokiDs.name, q, policy, fromRange, toRange, { maxLines: 1000, datasourceType: lokiDs.type });
           })().catch(() => null)
         : Promise.resolve(null);
@@ -154,14 +154,10 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
   const tempoSources = datasources.filter((d) => /tempo|jaeger/i.test(d.type));
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Unify dashboard Metrics, Logs (OpenSearch / Loki), Traces (Tempo / Jaeger), Annotations, and Firing Alerts into deduplicated per-service & per-host incidents"
+    >
       <div className={s.pageContainer} data-testid="multi-signal-correlation-page">
-        <div>
-          <h2 style={{ margin: 0 }}>Multi-Signal Correlation & Incident Grouping</h2>
-          <span className={s.muted}>
-            Unify dashboard Metrics, Loki Logs, Tempo Traces, Annotations, and Firing Alerts into deduplicated per-service incidents
-          </span>
-        </div>
 
         <div className={s.card}>
           <InlineFieldRow>

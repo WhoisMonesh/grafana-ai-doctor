@@ -5,9 +5,10 @@ import {
   discoverPrometheusMetrics,
 } from '../../features/metrics-analysis/metricsIntelligence';
 import {
-  buildLogqlFromFilters,
-  discoverLokiLabels,
-  discoverLokiLabelValues,
+  buildLogQueryForDatasource,
+  discoverLogLabelsForDatasource,
+  discoverLogLabelValuesForDatasource,
+  isOpenSearchLike,
   runLogsIntelligence,
 } from '../../features/logs-analysis/logsIntelligence';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../../features/anomaly-detection/anomalyEngine';
@@ -133,8 +134,10 @@ export async function discoverServicesAcrossSources(
   metricsDatasourceUid: string,
   logsDatasourceUid: string,
   from = 'now-1h',
-  to = 'now'
+  to = 'now',
+  logsDatasourceType = 'loki'
 ): Promise<DiscoveredServiceContext> {
+  const isOs = isOpenSearchLike(logsDatasourceType);
   const [
     logLabels,
     metricLabels,
@@ -143,34 +146,76 @@ export async function discoverServicesAcrossSources(
     promSvcName,
     promApp,
     promJob,
+    promHost,
+    promInstance,
     promEnv,
     promNs,
     lokiSvcName,
+    lokiAttrSvcName,
     lokiSvc,
     lokiApp,
     lokiJob,
+    lokiHost,
+    lokiAttrHost,
     lokiEnv,
     lokiNs,
   ] = await Promise.all([
-    logsDatasourceUid ? discoverLokiLabels(logsDatasourceUid, from, to) : Promise.resolve([]),
+    logsDatasourceUid ? discoverLogLabelsForDatasource(logsDatasourceUid, logsDatasourceType, from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabels(metricsDatasourceUid, from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusMetrics(metricsDatasourceUid, from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'app', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'job', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'host', from, to) : Promise.resolve([]),
+    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'instance', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'env', from, to) : Promise.resolve([]),
     metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'service', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'app', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'job', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'env', from, to) : Promise.resolve([]),
-    logsDatasourceUid ? discoverLokiLabelValues(logsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'resource.service.name' : 'service_name', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid && isOs
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, 'Attributes.service.name', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'service.name' : 'service', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, 'app', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, 'job', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'host.name' : 'host', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid && isOs
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, 'Attributes.host.name', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'deployment.environment.name' : 'env', from, to)
+      : Promise.resolve([]),
+    logsDatasourceUid
+      ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'k8s.namespace.name' : 'namespace', from, to)
+      : Promise.resolve([]),
   ]);
 
   const services = Array.from(
-    new Set([...lokiSvcName, ...lokiSvc, ...lokiApp, ...lokiJob, ...promSvc, ...promSvcName, ...promApp, ...promJob].filter(Boolean))
+    new Set([
+      ...lokiSvcName,
+      ...lokiAttrSvcName,
+      ...lokiSvc,
+      ...lokiApp,
+      ...lokiJob,
+      ...lokiHost,
+      ...lokiAttrHost,
+      ...promSvc,
+      ...promSvcName,
+      ...promApp,
+      ...promJob,
+      ...promHost,
+      ...promInstance,
+    ].filter(Boolean))
   ).slice(0, 60);
   const environments = Array.from(new Set([...lokiEnv, ...promEnv].filter(Boolean))).slice(0, 20);
   const namespaces = Array.from(new Set([...lokiNs, ...promNs].filter(Boolean))).slice(0, 30);
@@ -188,14 +233,16 @@ export async function discoverServicesAcrossSources(
 
 function buildValidPromqlForMetric(
   metricName: string,
-  filterClauses: string[]
+  filterClauses: string[],
+  discoveredLabels: string[] = []
 ): string {
   const selector = filterClauses.length > 0 ? `{${filterClauses.join(', ')}}` : '';
+  const groupByLabels = discoveredLabels.includes('service_name') ? 'service_name, instance' : 'job, instance';
   const isCounter = /(_total|_count|_bucket|_sum|_seconds_total)$/.test(metricName);
   if (isCounter) {
-    return `sum by (job, instance) (rate(${metricName}${selector}[5m]))`;
+    return `sum by (${groupByLabels}) (rate(${metricName}${selector}[5m]))`;
   }
-  return `avg by (job, instance) (${metricName}${selector})`;
+  return `avg by (${groupByLabels}) (${metricName}${selector})`;
 }
 
 async function resolveAutomaticPromql(
@@ -216,14 +263,25 @@ async function resolveAutomaticPromql(
   const chosenMetric =
     selectedMetricName?.trim() ||
     [
+      'http_server_request_duration_seconds_count',
       'http_requests_total',
       'http_server_requests_seconds_count',
+      'http_server_request_duration_seconds_bucket',
       'http_request_duration_seconds_bucket',
+      'db_client_connections_usage',
+      'system_filesystem_utilization',
+      'system_filesystem_usage_bytes',
+      'system_memory_usage_bytes',
+      'system_cpu_load_average_1m',
+      'node_filesystem_avail_bytes',
+      'windows_logical_disk_free_bytes',
+      'node_cpu_seconds_total',
+      'windows_cpu_time_total',
+      'node_memory_MemAvailable_bytes',
+      'windows_os_physical_memory_free_bytes',
       'container_cpu_usage_seconds_total',
       'process_cpu_seconds_total',
-      'node_cpu_seconds_total',
       'container_memory_working_set_bytes',
-      'node_filesystem_avail_bytes',
       'up',
     ].find((preferred) => discoveredMetrics.some((m) => m.name === preferred)) ||
     discoveredMetrics[0]?.name ||
@@ -231,20 +289,26 @@ async function resolveAutomaticPromql(
 
   const clauses: string[] = [];
   if (service) {
-    const svcLabel = ['service', 'service_name', 'app', 'job', 'container'].find((l) => discoveredLabels.includes(l)) || 'job';
+    const svcLabel =
+      ['service_name', 'service', 'app', 'host', 'hostname', 'nodename', 'instance', 'job', 'container'].find((l) =>
+        discoveredLabels.includes(l)
+      ) || 'job';
     clauses.push(`${svcLabel}=~".*${service.replace(/"/g, '\\"')}.*"`);
   }
-  if (namespace && (discoveredLabels.length === 0 || discoveredLabels.includes('namespace'))) {
-    clauses.push(`namespace="${namespace.replace(/"/g, '\\"')}"`);
+  const nsLabel = ['service_namespace', 'k8s_namespace_name', 'namespace'].find((l) => discoveredLabels.includes(l));
+  if (namespace && (discoveredLabels.length === 0 || nsLabel)) {
+    clauses.push(`${nsLabel || 'namespace'}="${namespace.replace(/"/g, '\\"')}"`);
   }
-  if (pod && (discoveredLabels.length === 0 || discoveredLabels.includes('pod'))) {
-    clauses.push(`pod=~"${pod.replace(/"/g, '\\"')}.*"`);
+  const podLabel = ['k8s_pod_name', 'pod'].find((l) => discoveredLabels.includes(l));
+  if (pod && (discoveredLabels.length === 0 || podLabel)) {
+    clauses.push(`${podLabel || 'pod'}=~"${pod.replace(/"/g, '\\"')}.*"`);
   }
-  if (environment && (discoveredLabels.length === 0 || discoveredLabels.includes('env'))) {
-    clauses.push(`env="${environment.replace(/"/g, '\\"')}"`);
+  const envLabel = ['deployment_environment_name', 'deployment_environment', 'env'].find((l) => discoveredLabels.includes(l));
+  if (environment && (discoveredLabels.length === 0 || envLabel)) {
+    clauses.push(`${envLabel || 'env'}="${environment.replace(/"/g, '\\"')}"`);
   }
 
-  return buildValidPromqlForMetric(chosenMetric, clauses);
+  return buildValidPromqlForMetric(chosenMetric, clauses, discoveredLabels);
 }
 
 export async function runLogsMetricsCorrelation(
@@ -267,7 +331,8 @@ export async function runLogsMetricsCorrelation(
       params.metricsDatasourceUid,
       params.logsDatasourceUid,
       params.from,
-      params.to
+      params.to,
+      params.logsDatasourceType
     );
     if (discovered.services.length > 1) {
       ambiguousCandidates = discovered.services.slice(0, 12);
@@ -390,21 +455,28 @@ export async function runLogsMetricsCorrelation(
   let logsSummary: LogsAnalysisResult | null = null;
   if (params.logsDatasourceUid) {
     if (!logQueryUsed) {
-      const availableLabels = params.logsDatasourceType.toLowerCase().includes('loki')
-        ? await discoverLokiLabels(params.logsDatasourceUid, params.from, params.to)
-        : [];
+      const availableLabels = await discoverLogLabelsForDatasource(
+        params.logsDatasourceUid,
+        params.logsDatasourceType,
+        params.from,
+        params.to
+      );
+      const isOs = isOpenSearchLike(params.logsDatasourceType);
       const svcLabel =
         params.logLabelName ||
-        ['service_name', 'app', 'service', 'job'].find((l) => availableLabels.includes(l)) ||
-        availableLabels[0];
+        (isOs
+          ? undefined
+          : ['service_name', 'service', 'app', 'host', 'hostname', 'instance', 'job'].find((l) => availableLabels.includes(l)) ||
+            availableLabels[0]);
       const lblVal = params.logLabelValue || serviceResolved || undefined;
-      logQueryUsed = buildLogqlFromFilters({
+      const nsField = ['k8s.namespace.name', 'namespace'].find((l) => availableLabels.includes(l));
+      logQueryUsed = buildLogQueryForDatasource(params.logsDatasourceType, {
         labelName: lblVal && svcLabel ? svcLabel : undefined,
-        labelValue: lblVal,
-        secondaryLabelName: params.namespace && availableLabels.includes('namespace') ? 'namespace' : undefined,
+        labelValue: lblVal && svcLabel ? lblVal : undefined,
+        secondaryLabelName: params.namespace && nsField ? nsField : undefined,
         secondaryLabelValue: params.namespace || undefined,
         focusPreset: 'errors',
-        includeText: !svcLabel && serviceResolved ? serviceResolved : undefined,
+        includeText: !svcLabel && lblVal ? lblVal : undefined,
         caseInsensitive: true,
         fallbackLabels: availableLabels,
       });
@@ -436,7 +508,7 @@ export async function runLogsMetricsCorrelation(
           datasourceType: params.tracesDatasourceType || 'tempo',
         }).catch(() => null)
       : Promise.resolve(null),
-    params.dashboardUid ? getDashboardAnnotations(params.dashboardUid, fromMs, toMs) : Promise.resolve([]),
+    getDashboardAnnotations(params.dashboardUid || '', fromMs, toMs),
   ]);
 
   // 5. Statistical Alignment & Anomaly Detection
@@ -687,10 +759,12 @@ export async function runLogsMetricsCorrelation(
       question: '4. What is the most likely root cause & is it app, infra, or dependency?',
       answer:
         topCluster && (topCluster.category === 'connection_pool' || topCluster.category === 'database' || topCluster.category === 'timeout')
-          ? `Probable dependency/connection saturation (${topCluster.category}): "${topCluster.pattern.slice(0, 120)}". Verify DB pool limits and downstream latency.`
+          ? `Probable dependency/connection saturation (${topCluster.category}): "${topCluster.pattern.slice(0, 120)}"${tracesSummary?.originService ? ` (trace fault origin candidate: ${tracesSummary.originService}, failedTraces=${tracesSummary.failedTracesCount})` : ''}. Verify DB pool limits and downstream latency.`
           : topCluster && (topCluster.category === 'oom' || topCluster.category === 'disk_io' || topCluster.category === 'k8s_pod')
             ? `Infrastructure resource pressure (${topCluster.category}) paired with metric shift (${metricDeviationPercent ?? 'N/A'}%).`
-            : 'Insufficient mechanistic evidence to definitively isolate root cause without deeper trace/runtime context.',
+            : tracesSummary && tracesSummary.failedTracesCount > 0
+              ? `Traces show ${tracesSummary.failedTracesCount} failed trace(s) originating near ${tracesSummary.originService || 'downstream dependency'} alongside metric shift (${metricDeviationPercent ?? 'N/A'}%). Inspect correlated spans and error logs to confirm causal chain.`
+              : 'Insufficient mechanistic evidence to definitively isolate root cause without deeper trace/runtime context.',
       evidenceIds: allCitedIds,
     },
     {

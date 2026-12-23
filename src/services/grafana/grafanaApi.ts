@@ -57,11 +57,13 @@ export async function getDashboardAnnotations(
 ): Promise<Array<{ time: number; text: string; tags: string[] }>> {
   try {
     const params = new URLSearchParams({
-      dashboardUID: dashboardUid,
       from: String(fromMs),
       to: String(toMs),
       limit: '50',
     });
+    if (dashboardUid) {
+      params.set('dashboardUID', dashboardUid);
+    }
     const list = await getBackendSrv().get<Array<Record<string, unknown>>>(`/api/annotations?${params.toString()}`);
     return (list ?? []).map((a) => ({
       time: Number(a.time ?? 0),

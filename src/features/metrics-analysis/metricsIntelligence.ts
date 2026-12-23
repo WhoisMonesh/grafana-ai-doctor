@@ -119,31 +119,34 @@ export async function discoverPrometheusMetrics(
 
 export function categorizeMetricName(name: string): DiscoveredMetricSummary['category'] {
   const n = name.toLowerCase();
-  if (/cpu|throttl/.test(n)) {
+  if (/^(?:go_|promhttp_|prometheus_|otelcol_exporter_|otelcol_processor_|otelcol_receiver_)/.test(n)) {
+    return 'other';
+  }
+  if (/cpu|throttl|system_cpu|node_load|wmi_cpu|windows_cpu/.test(n)) {
     return 'cpu';
   }
-  if (/mem|rss|working_set|oom/.test(n)) {
+  if (/mem|rss|working_set|oom|process_runtime.*memory|system_memory|pagefile|commit_limit/.test(n)) {
     return 'memory';
   }
-  if (/disk|fs_|filesystem|blk|iops|volume|drive/.test(n)) {
+  if (/disk|fs_|filesystem|system_filesystem|blk|iops|volume|drive|windows_logical_disk|wmi_logical_disk/.test(n)) {
     return 'disk';
   }
-  if (/net|network|socket|tcp|transmit|receive|bytes/.test(n)) {
+  if (/net|network|socket|tcp|transmit|receive|bytes|iis_connections|wmi_net|windows_net/.test(n)) {
     return 'network';
   }
-  if (/error|5xx|fail|exception/.test(n)) {
+  if (/error|5xx|fail|exception|systemd_unit_state|windows_service/.test(n)) {
     return 'errors';
   }
-  if (/latency|duration|seconds_bucket|response_time/.test(n)) {
+  if (/latency|duration|seconds_bucket|milliseconds_bucket|response_time/.test(n)) {
     return 'latency';
   }
-  if (/http_requests|request_total|requests_total|rps/.test(n)) {
+  if (/http_requests|http_server_request|request_total|requests_total|rps|windows_iis_requests/.test(n)) {
     return 'http_rate';
   }
-  if (/db_|postgres|mysql|redis|sql|connection|pool/.test(n)) {
+  if (/db_|db_client|postgres|mysql|redis|sql|sqlserver|mssql|connection|pool/.test(n)) {
     return 'database';
   }
-  if (/kube_|container_|pod_|apiserver|node_/.test(n)) {
+  if (/kube_|container_|pod_|apiserver|node_|otelcol|target_info|windows_|wmi_|telegraf/.test(n)) {
     return 'kubernetes';
   }
   if (/^up$|availability|probe_success/.test(n)) {
@@ -257,18 +260,74 @@ export function buildCandidateQueriesForDatasource(
         purpose: 'Verify scrape target reachability across jobs',
       });
     }
+    if (discoveredMetricNames.has('node_cpu_seconds_total')) {
+      queries.push({
+        title: 'Linux Host CPU Utilization (%)',
+        query: '100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)',
+        purpose: 'Measure non-idle host CPU saturation across on-prem Linux servers',
+      });
+    }
+    if (discoveredMetricNames.has('node_load1')) {
+      queries.push({
+        title: 'Linux Host Load Average (1m)',
+        query: 'max by (instance) (node_load1)',
+        purpose: 'Detect runnable CPU/I-O queue saturation on on-prem hosts',
+      });
+    }
+    if (discoveredMetricNames.has('node_memory_MemAvailable_bytes') && discoveredMetricNames.has('node_memory_MemTotal_bytes')) {
+      queries.push({
+        title: 'Linux Host Memory Utilization (%)',
+        query: '100 * (1 - (node_memory_MemAvailable_bytes / clamp_min(node_memory_MemTotal_bytes, 1)))',
+        purpose: 'Track host physical RAM exhaustion before kernel OOM killer triggers',
+      });
+    }
     if (discoveredMetricNames.has('node_filesystem_avail_bytes') && discoveredMetricNames.has('node_filesystem_size_bytes')) {
       queries.push({
         title: 'Linux Disk Utilization (%)',
-        query: '100 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}, 1) * 100)',
+        query: '100 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}, 1) * 100)',
         purpose: 'Identify full or nearly exhausted filesystems/mountpoints',
+      });
+    }
+    if (discoveredMetricNames.has('node_disk_io_time_seconds_total')) {
+      queries.push({
+        title: 'Linux Disk I/O Saturation (%)',
+        query: 'max by (instance, device) (rate(node_disk_io_time_seconds_total[5m]) * 100)',
+        purpose: 'Identify saturated physical disks / SAN LUNs / block devices',
+      });
+    }
+    if (discoveredMetricNames.has('node_systemd_unit_state')) {
+      queries.push({
+        title: 'Failed Linux Systemd Services',
+        query: 'sum by (instance, name) (node_systemd_unit_state{state="failed"} == 1)',
+        purpose: 'Detect crashed or failed on-prem systemd daemons',
+      });
+    }
+    if (discoveredMetricNames.has('windows_cpu_time_total')) {
+      queries.push({
+        title: 'Windows Server CPU Utilization (%)',
+        query: '100 - (avg by (instance) (rate(windows_cpu_time_total{mode="idle"}[5m])) * 100)',
+        purpose: 'Measure non-idle CPU saturation across on-prem Windows servers',
+      });
+    }
+    if (discoveredMetricNames.has('windows_os_physical_memory_free_bytes') && discoveredMetricNames.has('windows_cs_physical_memory_bytes')) {
+      queries.push({
+        title: 'Windows Server Memory Utilization (%)',
+        query: '100 * (1 - (windows_os_physical_memory_free_bytes / clamp_min(windows_cs_physical_memory_bytes, 1)))',
+        purpose: 'Detect Windows Server RAM pressure and paging exhaustion',
       });
     }
     if (discoveredMetricNames.has('windows_logical_disk_free_bytes') && discoveredMetricNames.has('windows_logical_disk_size_bytes')) {
       queries.push({
         title: 'Windows Logical Disk Utilization (%)',
-        query: '100 - (windows_logical_disk_free_bytes / clamp_min(windows_logical_disk_size_bytes, 1) * 100)',
+        query: '100 - (windows_logical_disk_free_bytes{volume!~"HarddiskVolume.*"} / clamp_min(windows_logical_disk_size_bytes{volume!~"HarddiskVolume.*"}, 1) * 100)',
         purpose: 'Detect saturated Windows drive letters (e.g. C:, D:, Z:)',
+      });
+    }
+    if (discoveredMetricNames.has('windows_service_state')) {
+      queries.push({
+        title: 'Windows Service State (Non-Running)',
+        query: 'sum by (instance, name) (windows_service_state{state!="running"} == 1)',
+        purpose: 'Detect stopped Windows services across on-prem hosts',
       });
     }
     if (discoveredMetricNames.has('kubelet_volume_stats_used_bytes') && discoveredMetricNames.has('kubelet_volume_stats_capacity_bytes')) {
@@ -305,18 +364,75 @@ export function buildCandidateQueriesForDatasource(
         purpose: 'Detect crashlooping or recently restarted pods',
       });
     }
-    if (discoveredMetricNames.has('http_requests_total') || discoveredMetricNames.has('http_server_requests_seconds_count')) {
-      const m = discoveredMetricNames.has('http_requests_total') ? 'http_requests_total' : 'http_server_requests_seconds_count';
+    if (discoveredMetricNames.has('system_cpu_time_seconds_total')) {
+      queries.push({
+        title: 'OTel Host CPU Usage (hostmetrics)',
+        query: 'sum(rate(system_cpu_time_seconds_total{state!="idle"}[5m]))',
+        purpose: 'Measure non-idle CPU time across OTel hostmetrics targets',
+      });
+    }
+    if (discoveredMetricNames.has('system_cpu_load_average_1m')) {
+      queries.push({
+        title: 'OTel Host Load Average (1m)',
+        query: 'max(system_cpu_load_average_1m)',
+        purpose: 'Monitor OTel hostmetrics 1-minute CPU load average',
+      });
+    }
+    if (discoveredMetricNames.has('system_memory_usage_bytes')) {
+      queries.push({
+        title: 'OTel Host Memory Used (%)',
+        query: 'sum(system_memory_usage_bytes{state=~"used|active|wired"}) / clamp_min(sum(system_memory_usage_bytes), 1) * 100',
+        purpose: 'Track host physical memory saturation from OTel hostmetrics',
+      });
+    }
+    if (discoveredMetricNames.has('system_filesystem_usage_bytes')) {
+      queries.push({
+        title: 'OTel Host Filesystem Used (%)',
+        query: 'sum by (device, mountpoint) (system_filesystem_usage_bytes{state="used"}) / clamp_min(sum by (device, mountpoint) (system_filesystem_usage_bytes), 1) * 100',
+        purpose: 'Detect host filesystem exhaustion via OTel hostmetrics bytes counters',
+      });
+    }
+    if (discoveredMetricNames.has('system_filesystem_utilization')) {
+      queries.push({
+        title: 'OTel Disk Utilization (%)',
+        query: 'max by (service_name, device, mountpoint) (system_filesystem_utilization * 100)',
+        purpose: 'Detect OTel host/container filesystem saturation',
+      });
+    }
+    if (discoveredMetricNames.has('db_client_connections_usage')) {
+      queries.push({
+        title: 'OTel DB Client Pool Connections',
+        query: 'max by (service_name, pool_name) (db_client_connections_usage)',
+        purpose: 'Inspect OpenTelemetry DB connection pool exhaustion',
+      });
+    }
+    if (
+      discoveredMetricNames.has('http_requests_total') ||
+      discoveredMetricNames.has('http_server_requests_seconds_count') ||
+      discoveredMetricNames.has('http_server_request_duration_seconds_count')
+    ) {
+      const m = discoveredMetricNames.has('http_server_request_duration_seconds_count')
+        ? 'http_server_request_duration_seconds_count'
+        : discoveredMetricNames.has('http_requests_total')
+          ? 'http_requests_total'
+          : 'http_server_requests_seconds_count';
+      const errLabel = m === 'http_server_request_duration_seconds_count' ? 'http_response_status_code=~"5.."' : 'status=~"5.."';
       queries.push({
         title: 'HTTP Error Rate (5xx)',
-        query: `sum(rate(${m}{status=~"5.."}[5m])) / clamp_min(sum(rate(${m}[5m])), 1e-9) * 100`,
+        query: `sum(rate(${m}{${errLabel}}[5m])) / clamp_min(sum(rate(${m}[5m])), 1e-9) * 100`,
         purpose: 'Measure percentage of HTTP 5xx responses',
       });
     }
-    if (discoveredMetricNames.has('http_request_duration_seconds_bucket')) {
+    if (
+      discoveredMetricNames.has('http_request_duration_seconds_bucket') ||
+      discoveredMetricNames.has('http_server_request_duration_seconds_bucket')
+    ) {
+      const m = discoveredMetricNames.has('http_server_request_duration_seconds_bucket')
+        ? 'http_server_request_duration_seconds_bucket'
+        : 'http_request_duration_seconds_bucket';
       queries.push({
         title: 'P95 Request Latency',
-        query: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))',
+        query: `histogram_quantile(0.95, sum by (le) (rate(${m}[5m])))`,
         purpose: 'Track P95 response time tail latency',
       });
     }
@@ -419,28 +535,60 @@ export async function evaluateGoldenSignalsAndSlo(
 
   const latencyQuery =
     options.customLatencyQuery?.trim() ||
-    (names.has('http_request_duration_seconds_bucket')
-      ? `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket${labelMatcher}[5m]))) * 1000`
-      : '');
+    (names.has('http_server_request_duration_seconds_bucket')
+      ? `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket${labelMatcher}[5m]))) * 1000`
+      : names.has('http_request_duration_seconds_bucket')
+        ? `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket${labelMatcher}[5m]))) * 1000`
+        : names.has('http_server_request_duration_seconds_sum') && names.has('http_server_request_duration_seconds_count')
+          ? `sum(rate(http_server_request_duration_seconds_sum${labelMatcher}[5m])) / clamp_min(sum(rate(http_server_request_duration_seconds_count${labelMatcher}[5m])), 1e-9) * 1000`
+          : names.has('http_request_duration_seconds')
+            ? `max(http_request_duration_seconds${labelMatcher}) * 1000`
+            : '');
   const trafficQuery =
     options.customTrafficQuery?.trim() ||
-    (names.has('http_requests_total')
-      ? `sum(rate(http_requests_total${labelMatcher}[5m]))`
-      : names.has('http_server_requests_seconds_count')
-        ? `sum(rate(http_server_requests_seconds_count${labelMatcher}[5m]))`
-        : '');
+    (names.has('http_server_request_duration_seconds_count')
+      ? `sum(rate(http_server_request_duration_seconds_count${labelMatcher}[5m]))`
+      : names.has('http_requests_total')
+        ? `sum(rate(http_requests_total${labelMatcher}[5m]))`
+        : names.has('http_server_requests_seconds_count')
+          ? `sum(rate(http_server_requests_seconds_count${labelMatcher}[5m]))`
+          : '');
+  const hostOrServiceMatcher =
+    service && service !== 'all-services' ? `{instance=~".*${service}.*|${service}"}` : '';
   const errorsQuery =
     options.customErrorsQuery?.trim() ||
-    (names.has('http_requests_total')
-      ? `sum(rate(http_requests_total${service && service !== 'all-services' ? `{service=~"${service}", status=~"5.."}` : '{status=~"5.."}'}[5m])) / clamp_min(sum(rate(http_requests_total${labelMatcher}[5m])), 1e-9) * 100`
-      : '');
+    (names.has('http_server_request_duration_seconds_count')
+      ? `sum(rate(http_server_request_duration_seconds_count${service && service !== 'all-services' ? `{service_name=~"${service}", http_response_status_code=~"5.."}` : '{http_response_status_code=~"5.."}'}[5m])) / clamp_min(sum(rate(http_server_request_duration_seconds_count${labelMatcher}[5m])), 1e-9) * 100`
+      : names.has('http_requests_total')
+        ? `sum(rate(http_requests_total${service && service !== 'all-services' ? `{service=~"${service}", status=~"5.."}` : '{status=~"5.."}'}[5m])) / clamp_min(sum(rate(http_requests_total${labelMatcher}[5m])), 1e-9) * 100`
+        : names.has('node_network_receive_errs_total')
+          ? `sum(rate(node_network_receive_errs_total${hostOrServiceMatcher}[5m])) + sum(rate(node_network_transmit_errs_total${hostOrServiceMatcher}[5m]))`
+          : names.has('node_systemd_unit_state')
+            ? `sum(node_systemd_unit_state{state="failed"})`
+            : '');
   const saturationQuery =
     options.customSaturationQuery?.trim() ||
-    (names.has('node_filesystem_avail_bytes') && names.has('node_filesystem_size_bytes')
-      ? 'max(100 - (node_filesystem_avail_bytes / clamp_min(node_filesystem_size_bytes, 1) * 100))'
-      : names.has('process_cpu_seconds_total')
-        ? `max(rate(process_cpu_seconds_total${labelMatcher}[5m]) * 100)`
-        : '');
+    (names.has('system_filesystem_utilization')
+      ? 'max(system_filesystem_utilization * 100)'
+      : names.has('system_filesystem_usage_bytes')
+        ? 'max(sum by (device, mountpoint) (system_filesystem_usage_bytes{state="used"}) / clamp_min(sum by (device, mountpoint) (system_filesystem_usage_bytes), 1) * 100)'
+        : names.has('node_filesystem_avail_bytes') && names.has('node_filesystem_size_bytes')
+        ? `max(100 - (node_filesystem_avail_bytes${hostOrServiceMatcher} / clamp_min(node_filesystem_size_bytes${hostOrServiceMatcher}, 1) * 100))`
+        : names.has('windows_logical_disk_free_bytes') && names.has('windows_logical_disk_size_bytes')
+          ? `max(100 - (windows_logical_disk_free_bytes${hostOrServiceMatcher} / clamp_min(windows_logical_disk_size_bytes${hostOrServiceMatcher}, 1) * 100))`
+          : names.has('node_memory_MemAvailable_bytes') && names.has('node_memory_MemTotal_bytes')
+            ? `max(100 * (1 - node_memory_MemAvailable_bytes${hostOrServiceMatcher} / clamp_min(node_memory_MemTotal_bytes${hostOrServiceMatcher}, 1)))`
+            : names.has('windows_os_physical_memory_free_bytes') && names.has('windows_cs_physical_memory_bytes')
+              ? `max(100 * (1 - windows_os_physical_memory_free_bytes${hostOrServiceMatcher} / clamp_min(windows_cs_physical_memory_bytes${hostOrServiceMatcher}, 1)))`
+              : names.has('db_client_connections_usage')
+                ? 'max(db_client_connections_usage)'
+                : names.has('node_cpu_seconds_total')
+                  ? `max(100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100))`
+                  : names.has('windows_cpu_time_total')
+                    ? `max(100 - (avg by (instance) (rate(windows_cpu_time_total{mode="idle"}[5m])) * 100))`
+                    : names.has('process_cpu_seconds_total')
+                      ? `max(rate(process_cpu_seconds_total${labelMatcher}[5m]) * 100)`
+                      : '');
 
   const runOne = async (query: string): Promise<number | null> => {
     if (!query) {
@@ -455,12 +603,24 @@ export async function evaluateGoldenSignalsAndSlo(
     return out.status === 'ok' ? out.summary.numericStats[0]?.latest ?? null : null;
   };
 
-  const [latencyP95Ms, trafficRps, errorRatePercent, saturationPercent] = await Promise.all([
+  const [rawLatencyVal, trafficRps, errorRatePercent, rawSaturationVal] = await Promise.all([
     runOne(latencyQuery),
     runOne(trafficQuery),
     runOne(errorsQuery),
     runOne(saturationQuery),
   ]);
+  const latencyP95Ms =
+    rawLatencyVal === null
+      ? null
+      : /_seconds\b|_seconds_bucket\b|_seconds_sum\b/.test(latencyQuery) && rawLatencyVal < 25
+        ? Number((rawLatencyVal * 1000).toFixed(2))
+        : Number(rawLatencyVal.toFixed(2));
+  const saturationPercent =
+    rawSaturationVal === null
+      ? null
+      : /_utilization\b/.test(saturationQuery) && rawSaturationVal <= 1.05
+        ? Number((rawSaturationVal * 100).toFixed(2))
+        : Number(rawSaturationVal.toFixed(2));
 
   const errorBudgetPercent = Math.max(0.001, 100 - sloTarget);
   let errorBudgetRemainingPercent: number | null = null;

@@ -3,6 +3,7 @@ import { PluginPage } from '@grafana/runtime';
 import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import {
   downloadTextFile,
+  exportReportAsHtml,
   exportReportAsJson,
   exportReportAsMarkdown,
   exportReportAsPrintPdf,
@@ -20,6 +21,7 @@ export const IncidentReportsPage: React.FC = () => {
   const [compareTarget, setCompareTarget] = useState<InvestigationReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [printStatus, setPrintStatus] = useState<{ severity: 'success' | 'error'; message: string } | null>(null);
   const [kindFilter, setKindFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,6 +79,16 @@ export const IncidentReportsPage: React.FC = () => {
     }
   };
 
+  const handlePrintPdf = (rep: InvestigationReport) => {
+    const res = exportReportAsPrintPdf(rep);
+    setPrintStatus({
+      severity: res.ok ? 'success' : 'error',
+      message: res.ok
+        ? `Opened print/PDF view for "${rep.title}". Use "Save as PDF" as destination if exporting a PDF file.`
+        : `Print failed (${res.message}). Try downloading the standalone HTML or Markdown report instead.`,
+    });
+  };
+
   const filteredReports = reports.filter((r) => {
     if (kindFilter !== 'all' && r.kind !== kindFilter) {
       return false;
@@ -97,19 +109,24 @@ export const IncidentReportsPage: React.FC = () => {
   });
 
   return (
-    <PluginPage>
+    <PluginPage
+      subTitle="Org- and user-isolated investigation archive with filtering, Markdown, JSON, HTML, clipboard, and print-to-PDF export"
+      actions={
+        <Button variant="secondary" icon="sync" onClick={() => void loadReports()}>
+          Refresh Archive
+        </Button>
+      }
+    >
       <div className={s.pageContainer} data-testid="incident-reports-page">
-        <div className={s.cardHeader}>
-          <div>
-            <h2 style={{ margin: 0 }}>Incident Reports & Investigation History</h2>
-            <span className={s.muted}>
-              Org- and user-isolated investigation archive with filtering, Markdown, JSON, clipboard, and print-to-PDF export
-            </span>
-          </div>
-          <Button variant="secondary" icon="sync" onClick={() => void loadReports()}>
-            Refresh Archive
-          </Button>
-        </div>
+        {printStatus && (
+          <Alert
+            title="Report Print / PDF"
+            severity={printStatus.severity}
+            onRemove={() => setPrintStatus(null)}
+          >
+            {printStatus.message}
+          </Alert>
+        )}
 
         <div className={s.card}>
           <InlineFieldRow>
@@ -205,7 +222,15 @@ export const IncidentReportsPage: React.FC = () => {
                       >
                         JSON
                       </Button>
-                      <Button size="sm" variant="secondary" icon="document-info" onClick={() => exportReportAsPrintPdf(rep)}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon="download-alt"
+                        onClick={() => downloadTextFile(`${rep.id}.html`, exportReportAsHtml(rep), 'text/html')}
+                      >
+                        HTML
+                      </Button>
+                      <Button size="sm" variant="secondary" icon="document-info" onClick={() => handlePrintPdf(rep)}>
                         PDF / Print
                       </Button>
                       <Button size="sm" variant="secondary" icon="copy" onClick={() => void handleCopyMarkdown(rep)}>
@@ -225,28 +250,35 @@ export const IncidentReportsPage: React.FC = () => {
                 <Stack direction="column" gap={2}>
                   {reports.length > 1 && (
                     <div className={s.card}>
-                      <InlineFieldRow>
-                        <InlineField label="Compare With Report">
-                          <Combobox
-                            width={34}
-                            options={[
-                              { label: 'None (Single View)', value: '' },
-                              ...reports
-                                .filter((r) => r.id !== selected.id)
-                                .map((r) => ({ label: `${r.title} (${r.overallSeverity})`, value: r.id })),
-                            ]}
-                            value={compareTarget?.id ?? ''}
-                            onChange={(opt) => setCompareTarget(reports.find((r) => r.id === opt?.value) ?? null)}
-                          />
-                        </InlineField>
-                      </InlineFieldRow>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <strong style={{ fontSize: 12 }}>Compare With Report</strong>
+                        <Combobox
+                          width="auto"
+                          minWidth={20}
+                          options={[
+                            { label: 'None (Single View)', value: '' },
+                            ...reports
+                              .filter((r) => r.id !== selected.id)
+                              .map((r) => ({ label: `${r.title} (${r.overallSeverity})`, value: r.id })),
+                          ]}
+                          value={compareTarget?.id ?? ''}
+                          onChange={(opt) => setCompareTarget(reports.find((r) => r.id === opt?.value) ?? null)}
+                        />
+                      </div>
                       {compareTarget && (
                         <div className={s.codeBox} style={{ marginTop: 8 }}>
                           <div>
                             <strong>Comparison:</strong> <Badge text={selected.overallSeverity} color="blue" /> vs{' '}
                             <Badge text={compareTarget.overallSeverity} color="purple" /> · Issues:{' '}
                             {selected.diagnosis.detectedIssues.length} vs {compareTarget.diagnosis.detectedIssues.length} ·
-                            Anomalies: {selected.anomalies.length} vs {compareTarget.anomalies.length}
+                            Anomalies:{' '}
+                            {selected.anomalies.length ||
+                              selected.evidenceRegistry?.filter((e) => e.signalType === 'anomaly').length ||
+                              0}{' '}
+                            vs{' '}
+                            {compareTarget.anomalies.length ||
+                              compareTarget.evidenceRegistry?.filter((e) => e.signalType === 'anomaly').length ||
+                              0}
                           </div>
                           <div>
                             <strong>New/Unique Issues in Selected:</strong>{' '}
@@ -256,9 +288,10 @@ export const IncidentReportsPage: React.FC = () => {
                               .join(', ') || 'None'}
                           </div>
                           <div>
-                            <strong>Hypotheses Diff:</strong>{' '}
-                            {selected.diagnosis.rootCauseHypotheses[0]?.statement || 'None'} <strong>vs</strong>{' '}
-                            {compareTarget.diagnosis.rootCauseHypotheses[0]?.statement || 'None'}
+                            <strong>Hypotheses Diff ({selected.diagnosis.rootCauseHypotheses.length} vs {compareTarget.diagnosis.rootCauseHypotheses.length}):</strong>{' '}
+                            {selected.diagnosis.rootCauseHypotheses.map((h) => `#${h.rank} ${h.statement}`).join(' | ') || 'None'}{' '}
+                            <strong>vs</strong>{' '}
+                            {compareTarget.diagnosis.rootCauseHypotheses.map((h) => `#${h.rank} ${h.statement}`).join(' | ') || 'None'}
                           </div>
                           <div>
                             <strong>Affected Resources Diff:</strong>{' '}
