@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Dynamic Universal Data Source Integration
+## 2.3.0 (2026-12-25) — Dynamic Universal Data Source Integration
 
 - **Universal Discovery, Capability Detection & Adapter Registry (`src/services/datasource/`)**: Added `DataSourceDiscoveryService`, `CapabilityDetectionService`, `DataSourceQueryService`, and `ProviderAdapterRegistry` with built-in adapters (`Prometheus`, `OpenSearch`, `Elasticsearch`, `Loki`, `CloudWatch`, `Tempo`, `InfluxDB`, `Datadog`, `SQL/ClickHouse`, `Profiles`, and `GenericDataSourceAdapter`) plus custom adapter registration via `registerAdapter()`.
 - **Multi-Capability Selectors & Cross-Provider Correlation**: Removed hardcoded mutual-exclusion regex filters across Metrics Analysis, Logs Analysis, Trace Analysis, Logs + Metrics Correlation, RCA, Anomaly Detection, Live Monitor, Multi-Signal Correlation, Predictive Intelligence, and Dependency Map so multi-capability sources (e.g., OpenSearch, CloudWatch, Loki) appear in every supported role, including same-source Metrics + Logs correlation and configurable service field mappings (`service` ↔ `service.name` ↔ `app`).
