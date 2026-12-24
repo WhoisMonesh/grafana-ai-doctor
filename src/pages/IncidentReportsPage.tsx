@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, LinkButton, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import {
   downloadTextFile,
   exportReportAsHtml,
@@ -112,9 +112,23 @@ export const IncidentReportsPage: React.FC = () => {
     <PluginPage
       subTitle="Org- and user-isolated investigation archive with filtering, Markdown, JSON, HTML, clipboard, and print-to-PDF export"
       actions={
-        <Button variant="secondary" icon="sync" onClick={() => void loadReports()}>
-          Refresh Archive
-        </Button>
+        <Stack direction="row" gap={1} wrap="wrap">
+          <LinkButton size="sm" variant="secondary" icon="link" href="/a/shortpiranha1554-aidoctor-app/multi-signal-correlation">
+            Multi-Signal Correlation
+          </LinkButton>
+          <LinkButton size="sm" variant="secondary" icon="bolt" href="/a/shortpiranha1554-aidoctor-app/live-monitor">
+            Live Monitor
+          </LinkButton>
+          <LinkButton size="sm" variant="secondary" icon="sitemap" href="/a/shortpiranha1554-aidoctor-app/dependency-map">
+            Dependency Map
+          </LinkButton>
+          <LinkButton size="sm" variant="secondary" icon="monitor" href="/a/shortpiranha1554-aidoctor-app/predictive">
+            Predictive Forecast
+          </LinkButton>
+          <Button variant="secondary" icon="sync" onClick={() => void loadReports()}>
+            Refresh Archive
+          </Button>
+        </Stack>
       }
     >
       <div className={s.pageContainer} data-testid="incident-reports-page">

@@ -16,18 +16,18 @@ import {
 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
 import { executePanelQueries, resolveTimeRangeMs } from '../services/datasource/datasourceService';
-import { listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { listDashboards, saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AnomalyAlgorithm,
   AnomalySensitivity,
   AppPluginSettings,
   DashboardSummaryItem,
-  DatasourceHealthItem,
   DetectedAnomaly,
   InvestigationReport,
   PanelSnapshot,
@@ -50,13 +50,17 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
 
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const datasources = getByCapability('metrics');
   const [scanMode, setScanMode] = useState<'dashboard' | 'adhoc'>('dashboard');
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [panels, setPanels] = useState<PanelSnapshot[]>([]);
   const [selectedUid, setSelectedUid] = useState('');
   const [selectedPanelId, setSelectedPanelId] = useState('all');
-  const [selectedDsUid, setSelectedDsUid] = useState('');
+  const [manualDsUid, setSelectedDsUid] = useState('');
+  const preferredDs = datasources.find((d) => /prom|mimir/i.test(d.type)) ?? datasources[0];
+  const selectedDsUid =
+    manualDsUid && datasources.some((d) => d.uid === manualDsUid) ? manualDsUid : preferredDs?.uid ?? '';
   const [adhocQuery, setAdhocQuery] = useState('rate(http_requests_total[5m])');
   const [sensitivity, setSensitivity] = useState<AnomalySensitivity>(settings?.anomalySensitivity ?? 'medium');
   const [algorithm, setAlgorithm] = useState<AnomalyAlgorithm>('combined');
@@ -81,9 +85,8 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
     const paramFrom = params.get('from');
     const paramTo = params.get('to');
 
-    void Promise.all([listDashboards('', 80), listDatasourcesWithHealth(false)]).then(([list, dsList]) => {
+    void listDashboards('', 80).then((list) => {
       setDashboards(list);
-      setDatasources(dsList);
       if (paramFrom) {
         setFromRange(paramFrom);
       }
@@ -94,10 +97,6 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ sett
         setSelectedUid(paramUid);
       } else if (list.length > 0 && !selectedUid) {
         setSelectedUid(list[0].uid);
-      }
-      const prom = dsList.find((d) => /prom|mimir|influx|graphite|cloudwatch/i.test(d.type)) ?? dsList[0];
-      if (prom) {
-        setSelectedDsUid(prom.uid);
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

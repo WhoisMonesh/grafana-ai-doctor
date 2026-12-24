@@ -7,6 +7,11 @@ test.describe('Grafana AI Doctor navigation', () => {
     await expect(page.getByTestId('ai-overview-page')).toBeVisible();
   });
 
+  test('Data Sources Manager renders successfully', async ({ gotoPage, page }) => {
+    await gotoPage(`/${ROUTES.DataSources}`);
+    await expect(page.getByTestId('data-sources-page')).toBeVisible();
+  });
+
   test('Dashboard Analyzer renders successfully', async ({ gotoPage, page }) => {
     await gotoPage(`/${ROUTES.Dashboards}`);
     await expect(page.getByTestId('dashboard-analyzer-page')).toBeVisible();

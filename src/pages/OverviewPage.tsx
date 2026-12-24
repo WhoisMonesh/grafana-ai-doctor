@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Button, LinkButton, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { fetchFiringGrafanaAlerts, listDatasourcesWithHealth, listInvestigationReports } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
@@ -18,6 +19,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
+  const { datasources: discoveredSources, refresh: refreshDiscovery } = useDataSourceDiscovery(settings);
 
   const [loadingTelemetry, setLoadingTelemetry] = useState(true);
   const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
@@ -99,9 +101,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
       subTitle="Real-time diagnostic telemetry from your Grafana instance, datasources, and saved investigations"
       actions={
         <Stack direction="row" gap={1}>
-          <Button variant="secondary" icon="sync" onClick={() => void Promise.all([status.refresh(), loadOverviewData()])}>
+          <Button
+            variant="secondary"
+            icon="sync"
+            onClick={() => void Promise.all([status.refresh(), loadOverviewData(), refreshDiscovery()])}
+          >
             Refresh Status
           </Button>
+          <LinkButton variant="secondary" icon="database" href={`${PLUGIN_BASE_URL}/${ROUTES.DataSources}`}>
+            Data Sources ({discoveredSources.length})
+          </LinkButton>
           <LinkButton icon="apps" href={`${PLUGIN_BASE_URL}/${ROUTES.Dashboards}`}>
             Analyze Dashboard
           </LinkButton>
@@ -177,9 +186,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ settings }) => {
               <div className={s.card}>
                 <div className={s.cardHeader}>
                   <h4 style={{ margin: 0 }}>Data-Source Connectivity</h4>
-                  <LinkButton size="sm" variant="secondary" href={`${PLUGIN_BASE_URL}/${ROUTES.Metrics}`}>
-                    Metrics Intelligence
-                  </LinkButton>
+                  <Stack direction="row" gap={1}>
+                    <LinkButton size="sm" variant="secondary" href={`${PLUGIN_BASE_URL}/${ROUTES.DataSources}`}>
+                      Data Sources
+                    </LinkButton>
+                    <LinkButton size="sm" variant="secondary" href={`${PLUGIN_BASE_URL}/${ROUTES.Metrics}`}>
+                      Metrics
+                    </LinkButton>
+                  </Stack>
                 </div>
                 {datasources.length === 0 ? (
                   <p className={s.muted}>No data sources available or user lacks permission to list data sources.</p>

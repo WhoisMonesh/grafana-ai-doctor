@@ -62,7 +62,7 @@
   "includes": [
     {
       "type": "page",
-      "name": "AI Overview",
+      "name": "Overview",
       "icon": "heart",
       "path": "/a/%PLUGIN_ID%/overview",
       "addToNav": true,
@@ -70,7 +70,15 @@
     },
     {
       "type": "page",
-      "name": "Dashboard Analyzer",
+      "name": "Data Sources",
+      "icon": "database",
+      "path": "/a/%PLUGIN_ID%/data-sources",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Dashboard Analysis",
       "icon": "apps",
       "path": "/a/%PLUGIN_ID%/dashboards",
       "addToNav": true,
@@ -78,23 +86,7 @@
     },
     {
       "type": "page",
-      "name": "Panel Analyzer",
-      "icon": "graph-bar",
-      "path": "/a/%PLUGIN_ID%/panels",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
-      "name": "Root Cause Analysis",
-      "icon": "search",
-      "path": "/a/%PLUGIN_ID%/rca",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
-      "name": "Metrics Intelligence",
+      "name": "Metrics Analysis",
       "icon": "chart-line",
       "path": "/a/%PLUGIN_ID%/metrics",
       "addToNav": true,
@@ -102,7 +94,7 @@
     },
     {
       "type": "page",
-      "name": "Logs Intelligence",
+      "name": "Logs Analysis",
       "icon": "file-alt",
       "path": "/a/%PLUGIN_ID%/logs",
       "addToNav": true,
@@ -110,7 +102,7 @@
     },
     {
       "type": "page",
-      "name": "Trace Intelligence",
+      "name": "Trace Analysis",
       "icon": "sitemap",
       "path": "/a/%PLUGIN_ID%/traces",
       "addToNav": true,
@@ -126,9 +118,17 @@
     },
     {
       "type": "page",
-      "name": "Multi-Signal Correlation",
-      "icon": "link",
-      "path": "/a/%PLUGIN_ID%/multi-signal-correlation",
+      "name": "Incident Intelligence",
+      "icon": "clipboard-alt",
+      "path": "/a/%PLUGIN_ID%/reports",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "AI Root Cause Analysis",
+      "icon": "search",
+      "path": "/a/%PLUGIN_ID%/rca",
       "addToNav": true,
       "defaultNav": false
     },
@@ -142,40 +142,8 @@
     },
     {
       "type": "page",
-      "name": "Service Dependency Map",
-      "icon": "sitemap",
-      "path": "/a/%PLUGIN_ID%/dependency-map",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
-      "name": "Live Incident Monitor",
-      "icon": "bolt",
-      "path": "/a/%PLUGIN_ID%/live-monitor",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
-      "name": "Predictive Intelligence",
-      "icon": "monitor",
-      "path": "/a/%PLUGIN_ID%/predictive",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
-      "name": "Incident Reports",
-      "icon": "clipboard-alt",
-      "path": "/a/%PLUGIN_ID%/reports",
-      "addToNav": true,
-      "defaultNav": false
-    },
-    {
-      "type": "page",
       "icon": "cog",
-      "name": "Configuration",
+      "name": "AI Provider Settings",
       "path": "/plugins/%PLUGIN_ID%",
       "role": "Admin",
       "addToNav": true

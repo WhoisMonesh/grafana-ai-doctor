@@ -19,13 +19,13 @@ import { executeStructuredRcaWorkflow } from '../features/root-cause-analysis/rc
 import { buildLogQueryForDatasource, discoverLogLabelsForDatasource, runLogsIntelligence } from '../features/logs-analysis/logsIntelligence';
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { fetchFiringGrafanaAlerts, listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { fetchFiringGrafanaAlerts, listDashboards, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { computeTelemetryFingerprint } from '../services/realtime/telemetryEngine';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
   DashboardSummaryItem,
-  DatasourceHealthItem,
   InvestigationReport,
   LogsAnalysisResult,
   PanelSnapshot,
@@ -76,13 +76,17 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
 
+  const { getByCapability } = useDataSourceDiscovery(settings);
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
   const [panels, setPanels] = useState<PanelSnapshot[]>([]);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
+  const lokiSources = getByCapability('logs');
+  const tempoSources = getByCapability('traces');
   const [selectedUid, setSelectedUid] = useState('');
   const [selectedPanelId, setSelectedPanelId] = useState<string>('all');
-  const [selectedLokiUid, setSelectedLokiUid] = useState('');
-  const [selectedTempoUid, setSelectedTempoUid] = useState('');
+  const [manualLokiUid, setSelectedLokiUid] = useState<string | null>(null);
+  const [manualTempoUid, setSelectedTempoUid] = useState<string | null>(null);
+  const selectedLokiUid = manualLokiUid !== null ? manualLokiUid : lokiSources[0]?.uid ?? '';
+  const selectedTempoUid = manualTempoUid !== null ? manualTempoUid : tempoSources[0]?.uid ?? '';
   const [entityFilter, setEntityFilter] = useState('');
   const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
   const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
@@ -106,9 +110,8 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
     const paramFrom = params.get('from');
     const paramTo = params.get('to');
 
-    void Promise.all([listDashboards('', 80), listDatasourcesWithHealth(false)]).then(([dList, dsList]) => {
+    void listDashboards('', 80).then((dList) => {
       setDashboards(dList);
-      setDatasources(dsList);
       if (paramFrom) {
         setFromRange(paramFrom);
       }
@@ -122,14 +125,6 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
         }
       } else if (dList.length > 0 && !selectedUid) {
         setSelectedUid(dList[0].uid);
-      }
-      const loki = dsList.find((d) => /loki|elastic|opensearch/i.test(d.type));
-      const tempo = dsList.find((d) => /tempo|jaeger/i.test(d.type));
-      if (loki) {
-        setSelectedLokiUid(loki.uid);
-      }
-      if (tempo) {
-        setSelectedTempoUid(tempo.uid);
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -168,8 +163,8 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
     setError(null);
     setSaveMessage(null);
     try {
-      const lokiDs = datasources.find((d) => d.uid === selectedLokiUid);
-      const tempoDs = datasources.find((d) => d.uid === selectedTempoUid);
+      const lokiDs = lokiSources.find((d) => d.uid === selectedLokiUid);
+      const tempoDs = tempoSources.find((d) => d.uid === selectedTempoUid);
       const filterText = entityFilter.trim();
 
       let lokiPromise = Promise.resolve(undefined as Awaited<ReturnType<typeof runLogsIntelligence>> | undefined);
@@ -309,9 +304,9 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
       setRunning(false);
     }
   }, [
-    datasources,
     entityFilter,
     fromRange,
+    lokiSources,
     redactionPolicy,
     selectedLokiUid,
     selectedPanelId,
@@ -320,6 +315,7 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
     settings,
     startStream,
     status.llm,
+    tempoSources,
     toRange,
   ]);
 
@@ -367,9 +363,6 @@ export const RootCauseAnalysisPage: React.FC<RootCauseAnalysisPageProps> = ({ se
     const ok = await saveInvestigationReport(report);
     setSaveMessage(ok ? `Saved RCA investigation "${report.id}".` : 'Failed to save RCA investigation.');
   };
-
-  const lokiSources = datasources.filter((d) => /loki|elastic|opensearch/i.test(d.type));
-  const tempoSources = datasources.filter((d) => /tempo|jaeger/i.test(d.type));
 
   return (
     <PluginPage

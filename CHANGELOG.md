@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Dynamic Universal Data Source Integration
+
+- **Universal Discovery, Capability Detection & Adapter Registry (`src/services/datasource/`)**: Added `DataSourceDiscoveryService`, `CapabilityDetectionService`, `DataSourceQueryService`, and `ProviderAdapterRegistry` with built-in adapters (`Prometheus`, `OpenSearch`, `Elasticsearch`, `Loki`, `CloudWatch`, `Tempo`, `InfluxDB`, `Datadog`, `SQL/ClickHouse`, `Profiles`, and `GenericDataSourceAdapter`) plus custom adapter registration via `registerAdapter()`.
+- **Multi-Capability Selectors & Cross-Provider Correlation**: Removed hardcoded mutual-exclusion regex filters across Metrics Analysis, Logs Analysis, Trace Analysis, Logs + Metrics Correlation, RCA, Anomaly Detection, Live Monitor, Multi-Signal Correlation, Predictive Intelligence, and Dependency Map so multi-capability sources (e.g., OpenSearch, CloudWatch, Loki) appear in every supported role, including same-source Metrics + Logs correlation and configurable service field mappings (`service` ↔ `service.name` ↔ `app`).
+- **Data Sources Manager UI & Native Query Editor (`src/pages/DataSourcesPage.tsx`, `src/components/NativeQueryEditor.tsx`)**: Added searchable Grafana data source inventory with capability/health filters, Connection Testing, Read-Only Query Validation, Manual Capability Overrides, and embedded Grafana plugin / provider-native query authoring with history and saved queries.
+- **Navigation, Consent & Read-Only Guardrails**: Updated navigation to `Overview`, `Data Sources`, `Dashboard Analysis`, `Metrics Analysis`, `Logs Analysis`, `Trace Analysis`, `Logs + Metrics Correlation`, `Incident Intelligence`, `AI Root Cause Analysis`, `Anomaly Detection`, and `AI Provider Settings`; added external AI telemetry consent toggle in `AppConfig.tsx` and read-only SQL/DSL mutation blocking in `pkg/plugin/datasource/validator.go`.
+
 ## 2.2.0 (2026-12-23) — Fast LLM Execution, OpenSearch ECS & On-Prem Intelligence
 
 - **Fast Single-Shot LLM Execution & 5k–10k Token Optimization (`llmService.ts`, `useDiagnosticStream.ts`, `dashboardSignalEnricher.ts`)**: Added priority-ranked semantic distillation (`distillTelemetryPayload`, `distillDeterministicFindings`, `extractOverflowTailDigest`) and a compact `<diagnostic_json>` output contract with `max_tokens: 2000` headroom and resilient first-token/chunk watchdogs — cutting analysis latency to ~4–6s across 5k–10k budgets with zero browser hangs or JSON truncation.

@@ -14,7 +14,7 @@ import {
   runLogsIntelligence,
 } from '../../features/logs-analysis/logsIntelligence';
 import { runTracesIntelligence } from '../../features/traces-analysis/tracesIntelligence';
-import { listDatasourcesWithHealth } from '../grafana/grafanaApi';
+import { defaultDataSourceDiscoveryService } from '../datasource/dataSourceDiscoveryService';
 import { buildCorrelatedEvidence } from './correlationEngine';
 
 export interface EnrichedSnapshotSignals {
@@ -88,17 +88,26 @@ export async function enrichSnapshotWithCorrelatedSignals(
   const scopedPanels =
     options.panelId !== undefined ? snapshot.panels.filter((p) => p.id === options.panelId) : snapshot.panels;
   const extractedEntities = extractEntitiesFromPanels(scopedPanels, snapshot.variables);
-  const datasources = await listDatasourcesWithHealth(false).catch(() => []);
+  const discoverySnap = await defaultDataSourceDiscoveryService.discover().catch(() => null);
+  const datasources = discoverySnap?.datasources ?? [];
+  const logCapable = datasources.filter(
+    (d) => d.capabilities.logs?.status === 'supported' || d.capabilities.logs?.status === 'configured_manually'
+  );
+  const traceCapable = datasources.filter(
+    (d) => d.capabilities.traces?.status === 'supported' || d.capabilities.traces?.status === 'configured_manually'
+  );
 
-  const panelLogDsUid = scopedPanels.find((p) => /loki|elastic|opensearch/i.test(p.datasourceRef?.type || ''))?.datasourceRef?.uid;
-  const panelTraceDsUid = scopedPanels.find((p) => /tempo|jaeger/i.test(p.datasourceRef?.type || ''))?.datasourceRef?.uid;
+  const panelLogDsUid = scopedPanels.find((p) =>
+    logCapable.some((ld) => ld.uid === p.datasourceRef?.uid)
+  )?.datasourceRef?.uid;
+  const panelTraceDsUid = scopedPanels.find((p) =>
+    traceCapable.some((td) => td.uid === p.datasourceRef?.uid)
+  )?.datasourceRef?.uid;
 
   const logDs =
-    datasources.find((d) => d.uid === (options.logDatasourceUid || panelLogDsUid)) ||
-    datasources.find((d) => /loki|elastic|opensearch|cloudwatch/i.test(d.type));
+    logCapable.find((d) => d.uid === (options.logDatasourceUid || panelLogDsUid)) || logCapable[0];
   const traceDs =
-    datasources.find((d) => d.uid === (options.traceDatasourceUid || panelTraceDsUid)) ||
-    datasources.find((d) => /tempo|jaeger/i.test(d.type));
+    traceCapable.find((d) => d.uid === (options.traceDatasourceUid || panelTraceDsUid)) || traceCapable[0];
 
   const from = snapshot.timeRange.from || 'now-1h';
   const to = snapshot.timeRange.to || 'now';

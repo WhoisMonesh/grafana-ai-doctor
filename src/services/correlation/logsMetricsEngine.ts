@@ -1,6 +1,7 @@
 import { DataFrame } from '@grafana/data';
 import { getBackendSrv } from '@grafana/runtime';
 import {
+  discoverMetricsForDatasource,
   discoverPrometheusLabels,
   discoverPrometheusMetrics,
 } from '../../features/metrics-analysis/metricsIntelligence';
@@ -36,6 +37,8 @@ import {
   TelemetryCollectionMetadata,
   TraceAnalysisResult,
 } from '../../types';
+import { defaultProviderAdapterRegistry } from '../datasource/adapters/adapterRegistry';
+import { defaultDataSourceQueryService } from '../datasource/dataSourceQueryService';
 import { executePanelQueries, resolveTimeRangeMs } from '../datasource/datasourceService';
 import { collectDashboardSnapshot } from '../dashboard/dashboardCollector';
 import { getDashboardAnnotations } from '../grafana/grafanaApi';
@@ -67,6 +70,9 @@ export interface RunLogsMetricsCorrelationParams {
   selectedMetricName?: string;
   logLabelName?: string;
   logLabelValue?: string;
+  metricServiceField?: string;
+  logServiceField?: string;
+  traceServiceField?: string;
   service?: string;
   environment?: string;
   cluster?: string;
@@ -135,11 +141,14 @@ export async function discoverServicesAcrossSources(
   logsDatasourceUid: string,
   from = 'now-1h',
   to = 'now',
-  logsDatasourceType = 'loki'
+  logsDatasourceType = 'loki',
+  metricsDatasourceType = 'prometheus'
 ): Promise<DiscoveredServiceContext> {
   const isOs = isOpenSearchLike(logsDatasourceType);
+  const isPromMetrics = /prometheus|mimir|victoriametrics/i.test(metricsDatasourceType);
   const [
     logLabels,
+    metricSchema,
     metricLabels,
     discoveredMetrics,
     promSvc,
@@ -161,16 +170,21 @@ export async function discoverServicesAcrossSources(
     lokiNs,
   ] = await Promise.all([
     logsDatasourceUid ? discoverLogLabelsForDatasource(logsDatasourceUid, logsDatasourceType, from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabels(metricsDatasourceUid, from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusMetrics(metricsDatasourceUid, from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'app', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'job', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'host', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'instance', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'env', from, to) : Promise.resolve([]),
-    metricsDatasourceUid ? discoverPrometheusLabelValues(metricsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && !isPromMetrics
+      ? defaultDataSourceQueryService.discoverSchema(metricsDatasourceUid, metricsDatasourceType, from, to)
+      : Promise.resolve({ metrics: [] as string[], labelsOrFields: [] as string[], indicesOrNamespaces: [] as string[], services: [] as string[] }),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabels(metricsDatasourceUid, from, to) : Promise.resolve([]),
+    metricsDatasourceUid
+      ? discoverMetricsForDatasource(metricsDatasourceUid, metricsDatasourceType, from, to)
+      : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'service_name', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'app', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'job', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'host', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'instance', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'env', from, to) : Promise.resolve([]),
+    metricsDatasourceUid && isPromMetrics ? discoverPrometheusLabelValues(metricsDatasourceUid, 'namespace', from, to) : Promise.resolve([]),
     logsDatasourceUid
       ? discoverLogLabelValuesForDatasource(logsDatasourceUid, logsDatasourceType, isOs ? 'resource.service.name' : 'service_name', from, to)
       : Promise.resolve([]),
@@ -220,11 +234,12 @@ export async function discoverServicesAcrossSources(
   const environments = Array.from(new Set([...lokiEnv, ...promEnv].filter(Boolean))).slice(0, 20);
   const namespaces = Array.from(new Set([...lokiNs, ...promNs].filter(Boolean))).slice(0, 30);
 
+  const resolvedMetricLabels = metricLabels.length > 0 ? metricLabels : metricSchema.labelsOrFields;
   return {
     services,
     environments,
     namespaces,
-    metricLabels: metricLabels.length > 0 ? metricLabels : ['service', 'job', 'app', 'env', 'namespace', 'pod', 'instance'],
+    metricLabels: resolvedMetricLabels.length > 0 ? resolvedMetricLabels : ['service', 'job', 'app', 'env', 'namespace', 'pod', 'instance'],
     logLabels,
     discoveredMetrics,
     ambiguousServicesDetected: services.length > 1,
@@ -332,7 +347,8 @@ export async function runLogsMetricsCorrelation(
       params.logsDatasourceUid,
       params.from,
       params.to,
-      params.logsDatasourceType
+      params.logsDatasourceType,
+      params.metricsDatasourceType
     );
     if (discovered.services.length > 1) {
       ambiguousCandidates = discovered.services.slice(0, 12);
@@ -370,9 +386,10 @@ export async function runLogsMetricsCorrelation(
   }
 
   if (metricFrames.length === 0 && params.metricsDatasourceUid) {
+    const dsTypeLower = params.metricsDatasourceType.toLowerCase();
+    const isPromLike = dsTypeLower.includes('prometheus') || dsTypeLower.includes('mimir') || dsTypeLower.includes('victoriametrics');
     if (!metricQueryUsed) {
-      const dsTypeLower = params.metricsDatasourceType.toLowerCase();
-      if (dsTypeLower.includes('prometheus') || dsTypeLower.includes('mimir') || dsTypeLower.includes('victoriametrics')) {
+      if (isPromLike) {
         metricQueryUsed = await resolveAutomaticPromql(
           params.metricsDatasourceUid,
           params.selectedMetricName,
@@ -383,10 +400,39 @@ export async function runLogsMetricsCorrelation(
           params.from,
           params.to
         );
+      } else if (/opensearch|elastic/.test(dsTypeLower)) {
+        metricQueryUsed = params.selectedMetricName && params.selectedMetricName !== '@timestamp'
+          ? `${params.selectedMetricName}:*`
+          : serviceResolved
+            ? `"${serviceResolved}"`
+            : '*';
+      } else if (dsTypeLower.includes('loki')) {
+        const svcClause = serviceResolved
+          ? `{${params.metricServiceField?.trim() || 'service'}=~".*${serviceResolved.replace(/"/g, '\\"')}.*"}`
+          : '{job=~".+"}';
+        metricQueryUsed = `sum(count_over_time(${svcClause}[5m]))`;
       } else {
-        metricQueryUsed = params.selectedMetricName?.trim() || serviceResolved || 'up';
+        metricQueryUsed = params.selectedMetricName?.trim() || serviceResolved || '*';
       }
     }
+
+    const metricAdapter = defaultProviderAdapterRegistry.resolveAdapter({
+      uid: params.metricsDatasourceUid,
+      name: params.metricsDatasourceName,
+      type: params.metricsDatasourceType,
+    });
+    const buildMetricRawTarget = (expr: string, refId: string) =>
+      metricAdapter.buildQueryPayload({
+        refId,
+        datasourceUid: params.metricsDatasourceUid,
+        datasourceType: params.metricsDatasourceType,
+        capability: 'metrics',
+        expression: expr,
+        editorOptions:
+          params.selectedMetricName && params.selectedMetricName !== '@timestamp'
+            ? { metricField: params.selectedMetricName, aggregation: 'avg' }
+            : { aggregation: 'date_histogram', timeField: '@timestamp' },
+      });
 
     let [mOutcome, bOutcome] = await Promise.all([
       executePanelQueries(
@@ -396,6 +442,7 @@ export async function runLogsMetricsCorrelation(
             datasourceUid: params.metricsDatasourceUid,
             datasourceType: params.metricsDatasourceType,
             rawExpr: metricQueryUsed,
+            rawTarget: buildMetricRawTarget(metricQueryUsed, 'M'),
           },
         ],
         params.metricsDatasourceUid,
@@ -411,6 +458,7 @@ export async function runLogsMetricsCorrelation(
             datasourceUid: params.metricsDatasourceUid,
             datasourceType: params.metricsDatasourceType,
             rawExpr: metricQueryUsed,
+            rawTarget: buildMetricRawTarget(metricQueryUsed, 'MB'),
           },
         ],
         params.metricsDatasourceUid,
@@ -463,6 +511,7 @@ export async function runLogsMetricsCorrelation(
       );
       const isOs = isOpenSearchLike(params.logsDatasourceType);
       const svcLabel =
+        params.logServiceField?.trim() ||
         params.logLabelName ||
         (isOs
           ? undefined

@@ -5,6 +5,8 @@ import {
   MetricsAnalysisResult,
   PanelNumericSeriesStat,
 } from '../../types';
+import { defaultProviderAdapterRegistry } from '../../services/datasource/adapters/adapterRegistry';
+import { defaultDataSourceQueryService } from '../../services/datasource/dataSourceQueryService';
 import { executePanelQueries, resolveTimeRangeMs } from '../../services/datasource/datasourceService';
 
 export async function discoverPrometheusLabels(
@@ -155,6 +157,53 @@ export function categorizeMetricName(name: string): DiscoveredMetricSummary['cat
   return 'other';
 }
 
+export async function discoverMetricsForDatasource(
+  datasourceUid: string,
+  datasourceType: string,
+  from = 'now-1h',
+  to = 'now'
+): Promise<DiscoveredMetricSummary[]> {
+  const lower = datasourceType.toLowerCase();
+  if (/prometheus|mimir|victoriametrics|cortex|thanos/.test(lower)) {
+    return discoverPrometheusMetrics(datasourceUid, from, to);
+  }
+  const schema = await defaultDataSourceQueryService.discoverSchema(datasourceUid, datasourceType, from, to);
+  if (/opensearch|elastic/.test(lower)) {
+    const items = ['@timestamp', ...schema.metrics.filter((m) => m !== '@timestamp')];
+    return items.slice(0, 120).map((name) => ({
+      name,
+      type: name === '@timestamp' ? 'date_histogram' : 'numeric_field',
+      help: `OpenSearch aggregation field (${name})`,
+      labels: schema.labelsOrFields.slice(0, 8),
+      category: categorizeMetricName(name),
+    }));
+  }
+  if (/loki/.test(lower)) {
+    return [
+      {
+        name: 'log_error_rate',
+        type: 'logql_metric',
+        help: 'LogQL error log rate over time',
+        labels: schema.labelsOrFields.slice(0, 8),
+        category: 'errors',
+      },
+      {
+        name: 'log_volume_total',
+        type: 'logql_metric',
+        help: 'LogQL total log lines per second',
+        labels: schema.labelsOrFields.slice(0, 8),
+        category: 'http_rate',
+      },
+    ];
+  }
+  return schema.metrics.map((name) => ({
+    name,
+    type: 'discovered',
+    labels: schema.labelsOrFields.slice(0, 8),
+    category: categorizeMetricName(name),
+  }));
+}
+
 export async function runMetricsIntelligence(
   datasourceUid: string,
   datasourceName: string,
@@ -164,16 +213,28 @@ export async function runMetricsIntelligence(
 ): Promise<MetricsAnalysisResult> {
   const lower = datasourceType.toLowerCase();
   const isPromLike = lower.includes('prometheus') || lower.includes('mimir') || lower.includes('victoriametrics');
-  const discoveredMetrics = isPromLike ? await discoverPrometheusMetrics(datasourceUid, from, to) : [];
+  const discoveredMetrics = await discoverMetricsForDatasource(datasourceUid, datasourceType, from, to);
   const discoveredSet = new Set(discoveredMetrics.map((m) => m.name));
 
   const candidateQueries = buildCandidateQueriesForDatasource(datasourceType, discoveredSet);
   const executedChecks: MetricsAnalysisResult['executedChecks'] = [];
   const findings: string[] = [];
+  const adapter = defaultProviderAdapterRegistry.resolveAdapter({
+    uid: datasourceUid,
+    name: datasourceName,
+    type: datasourceType,
+  });
 
   for (const check of candidateQueries.slice(0, 8)) {
+    const rawTarget = adapter.buildQueryPayload({
+      refId: 'A',
+      datasourceUid,
+      datasourceType,
+      capability: 'metrics',
+      expression: check.query,
+    });
     const outcome = await executePanelQueries(
-      [{ refId: 'A', datasourceUid, datasourceType, rawExpr: check.query }],
+      [{ refId: 'A', datasourceUid, datasourceType, rawExpr: check.query, rawTarget }],
       datasourceUid,
       from,
       to
@@ -500,6 +561,72 @@ export function buildCandidateQueriesForDatasource(
     ];
   }
 
+  if (t.includes('opensearch') || t.includes('elastic')) {
+    const queries: Array<{ title: string; query: string; purpose: string }> = [
+      {
+        title: 'Document Rate (Date Histogram)',
+        query: '*',
+        purpose: 'Measure total indexed telemetry volume over time via date_histogram count aggregation',
+      },
+      {
+        title: 'Error Events Volume (Lucene)',
+        query: 'SeverityText:ERROR OR SeverityText:CRITICAL OR level:error OR status:[500 TO 599]',
+        purpose: 'Track HTTP 5xx and error event counts as numeric time-series aggregations',
+      },
+    ];
+    for (const numField of Array.from(discoveredMetricNames)
+      .filter((n) => n !== '@timestamp' && /cpu|mem|disk|duration|latency|status|usage|bytes|count/i.test(n))
+      .slice(0, 3)) {
+      queries.push({
+        title: `Numeric Aggregation (${numField})`,
+        query: `${numField}:*`,
+        purpose: `Compute numeric aggregation statistics for ${numField}`,
+      });
+    }
+    return queries;
+  }
+  if (t.includes('loki')) {
+    return [
+      {
+        title: 'Loki Error Log Rate (LogQL Metrics)',
+        query: 'sum(count_over_time({job=~".+"} |~ "(?i)(error|exception|fatal|critical|panic)" [5m]))',
+        purpose: 'Quantify matching error burst rate directly via LogQL metric aggregation',
+      },
+      {
+        title: 'Loki Total Ingestion Volume',
+        query: 'sum(rate({job=~".+"}[5m]))',
+        purpose: 'Measure lines-per-second log throughput',
+      },
+    ];
+  }
+  if (t.includes('tempo')) {
+    return [
+      {
+        title: 'Tempo Error Span Rate (TraceQL Metrics)',
+        query: '{ status = error } | rate()',
+        purpose: 'Measure failing trace span rate using TraceQL metrics',
+      },
+    ];
+  }
+  if (t.includes('datadog')) {
+    return [
+      {
+        title: 'Datadog System CPU User',
+        query: 'avg:system.cpu.user{*}',
+        purpose: 'Inspect host CPU saturation in Datadog',
+      },
+    ];
+  }
+  if (t.includes('postgres') || t.includes('mysql') || t.includes('clickhouse') || t.includes('mssql') || t.includes('sql')) {
+    return [
+      {
+        title: 'SQL Read-Only Health & Latency Probe',
+        query: 'SELECT $__timeGroup(now(), \'1m\') AS time, 1 AS health_ok',
+        purpose: 'Verify read-only SQL time-series metric query capability',
+      },
+    ];
+  }
+
   return [];
 }
 
@@ -532,6 +659,9 @@ export async function evaluateGoldenSignalsAndSlo(
       ? await discoverPrometheusMetrics(datasourceUid, from, to)
       : [];
   const names = new Set(discovered.map((m) => m.name));
+  const dsLower = datasourceType.toLowerCase();
+  const isOsLike = dsLower.includes('opensearch') || dsLower.includes('elastic');
+  const isLoki = dsLower.includes('loki');
 
   const latencyQuery =
     options.customLatencyQuery?.trim() ||
@@ -552,7 +682,11 @@ export async function evaluateGoldenSignalsAndSlo(
         ? `sum(rate(http_requests_total${labelMatcher}[5m]))`
         : names.has('http_server_requests_seconds_count')
           ? `sum(rate(http_server_requests_seconds_count${labelMatcher}[5m]))`
-          : '');
+          : isOsLike
+            ? (service && service !== 'all-services' ? `"${service}"` : '*')
+            : isLoki
+              ? `sum(rate(${service && service !== 'all-services' ? `{service=~"${service}"}` : '{job=~".+"}'}[5m]))`
+              : '');
   const hostOrServiceMatcher =
     service && service !== 'all-services' ? `{instance=~".*${service}.*|${service}"}` : '';
   const errorsQuery =
@@ -565,7 +699,11 @@ export async function evaluateGoldenSignalsAndSlo(
           ? `sum(rate(node_network_receive_errs_total${hostOrServiceMatcher}[5m])) + sum(rate(node_network_transmit_errs_total${hostOrServiceMatcher}[5m]))`
           : names.has('node_systemd_unit_state')
             ? `sum(node_systemd_unit_state{state="failed"})`
-            : '');
+            : isOsLike
+              ? `${service && service !== 'all-services' ? `"${service}" AND ` : ''}(SeverityText:ERROR OR SeverityText:CRITICAL OR level:error OR status:[500 TO 599])`
+              : isLoki
+                ? `sum(count_over_time(${service && service !== 'all-services' ? `{service=~"${service}"}` : '{job=~".+"}'} |~ "(?i)(error|exception|fatal)" [5m]))`
+                : '');
   const saturationQuery =
     options.customSaturationQuery?.trim() ||
     (names.has('system_filesystem_utilization')
@@ -590,12 +728,24 @@ export async function evaluateGoldenSignalsAndSlo(
                       ? `max(rate(process_cpu_seconds_total${labelMatcher}[5m]) * 100)`
                       : '');
 
+  const adapter = defaultProviderAdapterRegistry.resolveAdapter({
+    uid: datasourceUid,
+    name: datasourceUid,
+    type: datasourceType,
+  });
   const runOne = async (query: string): Promise<number | null> => {
     if (!query) {
       return null;
     }
+    const rawTarget = adapter.buildQueryPayload({
+      refId: 'G',
+      datasourceUid,
+      datasourceType,
+      capability: 'metrics',
+      expression: query,
+    });
     const out = await executePanelQueries(
-      [{ refId: 'G', datasourceUid, datasourceType, rawExpr: query }],
+      [{ refId: 'G', datasourceUid, datasourceType, rawExpr: query, rawTarget }],
       datasourceUid,
       from,
       to

@@ -107,6 +107,17 @@ func ValidateQuery(dialect, query string) QueryValidationResult {
 		}
 	}
 
+	mutatingRe := regexp.MustCompile(`(?i)(?:^\s*(?:drop|delete|insert|update|alter|truncate|create|grant|revoke)\b|_delete_by_query|_update_by_query|/_bulk\b)`)
+	if mutatingRe.MatchString(trimmed) {
+		res.Valid = false
+		res.Findings = append(res.Findings, QueryValidationFinding{
+			Severity:   "critical",
+			Code:       "READ_ONLY_VIOLATION",
+			Message:    "Query contains mutating or destructive operations forbidden in Grafana AI Doctor's read-only diagnostic mode.",
+			Suggestion: "Use read-only SELECT, Lucene, PPL, TraceQL, PromQL, or LogQL inspection queries.",
+		})
+	}
+
 	return res
 }
 

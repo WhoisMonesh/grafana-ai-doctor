@@ -24,13 +24,13 @@ import {
   LogFocusPreset,
   runLogsIntelligence,
 } from '../features/logs-analysis/logsIntelligence';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
-import { listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
-  DatasourceHealthItem,
   InvestigationReport,
   LogsAnalysisResult,
   StructuredDiagnosticOutput,
@@ -38,6 +38,7 @@ import {
 import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
+import { NativeQueryEditor } from '../components/NativeQueryEditor';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { LogTrendTimeline } from '../components/TelemetryVisuals';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
@@ -62,8 +63,10 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
 
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
-  const [selectedUid, setSelectedUid] = useState('');
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const datasources = getByCapability('logs');
+  const [manualUid, setSelectedUid] = useState('');
+  const [showNativeEditor, setShowNativeEditor] = useState(false);
   const [availableLabels, setAvailableLabels] = useState<string[]>([]);
   const [selectedLabel, setSelectedLabel] = useState('');
   const [labelValues, setLabelValues] = useState<string[]>([]);
@@ -86,15 +89,13 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    void listDatasourcesWithHealth(false).then((list) => {
-      const logDs = list.filter((d) => /loki|elastic|opensearch|cloudwatch/i.test(d.type));
-      setDatasources(logDs);
-      if (logDs.length > 0) {
-        setSelectedUid(logDs[0].uid);
-      }
-    });
-  }, []);
+  const qpDsUid = new URLSearchParams(location.search).get('dsUid') || '';
+  const selectedUid =
+    manualUid && datasources.some((d) => d.uid === manualUid)
+      ? manualUid
+      : qpDsUid && datasources.some((d) => d.uid === qpDsUid)
+        ? qpDsUid
+        : datasources[0]?.uid ?? '';
 
   useEffect(() => {
     const ds = datasources.find((d) => d.uid === selectedUid);
@@ -279,6 +280,28 @@ export const LogsIntelligencePage: React.FC<LogsIntelligencePageProps> = ({ sett
         />
 
         <div className={s.card}>
+          <InlineFieldRow>
+            <Button size="sm" variant="secondary" icon="edit" onClick={() => setShowNativeEditor((v) => !v)}>
+              {showNativeEditor ? 'Hide Native Log Query Editor' : 'Open Native Log Query Editor'}
+            </Button>
+          </InlineFieldRow>
+          {showNativeEditor && (
+            <div style={{ marginTop: 10, marginBottom: 10 }}>
+              <NativeQueryEditor
+                datasource={activeDs}
+                capability="logs"
+                from={fromRange}
+                to={toRange}
+                initialExpression={logql}
+                onExpressionChange={(expr) => {
+                  if (expr.trim()) {
+                    setLogql(expr);
+                    setManualQueryEdited(true);
+                  }
+                }}
+              />
+            </div>
+          )}
           <InlineFieldRow>
             <InlineField label="Log Data Source">
               <Combobox

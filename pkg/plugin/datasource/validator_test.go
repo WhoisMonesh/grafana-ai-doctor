@@ -25,4 +25,17 @@ func TestValidateQuery(t *testing.T) {
 	if unbalanced.Valid {
 		t.Fatal("expected unbalanced parens to be invalid")
 	}
+
+	mutatingSql := ValidateQuery("sql", `DELETE FROM users WHERE id = 1`)
+	if mutatingSql.Valid {
+		t.Fatal("expected DELETE SQL query to be blocked by read-only policy")
+	}
+	if len(mutatingSql.Findings) == 0 || mutatingSql.Findings[0].Code != "READ_ONLY_VIOLATION" {
+		t.Fatalf("expected READ_ONLY_VIOLATION finding, got %+v", mutatingSql.Findings)
+	}
+
+	pplValid := ValidateQuery("ppl", `source = logs-* | where SeverityText = "ERROR" | stats count()`)
+	if !pplValid.Valid {
+		t.Fatalf("expected valid PPL query, got %+v", pplValid.Findings)
+	}
 }

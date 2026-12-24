@@ -6,6 +6,7 @@ import { ROUTES } from '../../constants';
 import { AppPluginSettings } from '../../types';
 
 const OverviewPage = lazy(() => import('../../pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const DataSourcesPage = lazy(() => import('../../pages/DataSourcesPage').then((m) => ({ default: m.DataSourcesPage })));
 const DashboardAnalyzerPage = lazy(() =>
   import('../../pages/DashboardAnalyzerPage').then((m) => ({ default: m.DashboardAnalyzerPage }))
 );
@@ -53,6 +54,7 @@ function App(props: AppRootProps<Partial<AppPluginSettings>>) {
     <Suspense fallback={<LoadingPlaceholder text="Loading Grafana AI Doctor..." />}>
       <Routes>
         <Route path={ROUTES.Overview} element={<OverviewPage settings={settings} />} />
+        <Route path={ROUTES.DataSources} element={<DataSourcesPage settings={settings} />} />
         <Route path={ROUTES.Dashboards} element={<DashboardAnalyzerPage settings={settings} />} />
         <Route path={ROUTES.Panels} element={<PanelAnalyzerPage settings={settings} />} />
         <Route path={ROUTES.RCA} element={<RootCauseAnalysisPage settings={settings} />} />

@@ -169,6 +169,16 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
             placeholder="customer_id=[0-9]+"
           />
         </Field>
+
+        <Field
+          label="Require Explicit Consent for External AI Telemetry"
+          description="Prompts/acknowledges explicit user awareness before dispatching redacted diagnostic summaries to external LLM providers"
+        >
+          <Switch
+            value={Boolean(state.requireExternalAiConsent)}
+            onChange={(e) => setState({ ...state, requireExternalAiConsent: e.currentTarget.checked })}
+          />
+        </Field>
       </FieldSet>
 
       <FieldSet label="Anomaly Detection & Report Retention">

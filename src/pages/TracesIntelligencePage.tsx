@@ -20,13 +20,13 @@ import {
   runTracesIntelligence,
   TraceStatusFilter,
 } from '../features/traces-analysis/tracesIntelligence';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
-import { listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { saveInvestigationReport } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
-  DatasourceHealthItem,
   InvestigationReport,
   StructuredDiagnosticOutput,
   TraceAnalysisResult,
@@ -47,8 +47,9 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
 
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
-  const [selectedUid, setSelectedUid] = useState('');
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const datasources = getByCapability('traces');
+  const [manualUid, setSelectedUid] = useState('');
   const [discoveredServices, setDiscoveredServices] = useState<string[]>([]);
   const [serviceFilter, setServiceFilter] = useState(() => new URLSearchParams(location.search).get('service') || '');
   const [operationFilter, setOperationFilter] = useState('');
@@ -66,15 +67,13 @@ export const TracesIntelligencePage: React.FC<TracesIntelligencePageProps> = ({ 
   const [result, setResult] = useState<TraceAnalysisResult | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    void listDatasourcesWithHealth(false).then((list) => {
-      const traceDs = list.filter((d) => /tempo|jaeger|zipkin/i.test(d.type));
-      setDatasources(traceDs);
-      if (traceDs.length > 0) {
-        setSelectedUid(traceDs[0].uid);
-      }
-    });
-  }, []);
+  const qpDsUid = new URLSearchParams(location.search).get('dsUid') || '';
+  const selectedUid =
+    manualUid && datasources.some((d) => d.uid === manualUid)
+      ? manualUid
+      : qpDsUid && datasources.some((d) => d.uid === qpDsUid)
+        ? qpDsUid
+        : datasources[0]?.uid ?? '';
 
   useEffect(() => {
     const ds = datasources.find((d) => d.uid === selectedUid);

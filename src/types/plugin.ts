@@ -1,4 +1,5 @@
 import { LabelMappingConfig } from './correlation';
+import { ManualCapabilityOverride } from './datasource';
 
 export type PreferredModelTier = 'base' | 'large';
 export type AnomalySensitivity = 'low' | 'medium' | 'high' | 'strict';
@@ -24,6 +25,10 @@ export interface AppPluginSettings {
   retentionDays: number;
   refreshIntervalSec?: number;
   labelMappings?: Partial<LabelMappingConfig>;
+  /** Per data source UID manual capability overrides when plugin detection is inconclusive. */
+  manualCapabilities?: Record<string, ManualCapabilityOverride>;
+  /** Tracks whether external AI provider telemetry sharing consent was explicitly acknowledged. */
+  requireExternalAiConsent?: boolean;
 }
 
 export interface BackendHealthCapabilities {

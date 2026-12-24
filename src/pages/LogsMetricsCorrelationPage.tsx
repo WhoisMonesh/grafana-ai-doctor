@@ -13,7 +13,7 @@ import {
   Stack,
   useStyles2,
 } from '@grafana/ui';
-import { discoverPrometheusMetrics } from '../features/metrics-analysis/metricsIntelligence';
+import { discoverMetricsForDatasource } from '../features/metrics-analysis/metricsIntelligence';
 import { discoverLogLabelsForDatasource, discoverLogLabelValuesForDatasource } from '../features/logs-analysis/logsIntelligence';
 import {
   discoverServicesAcrossSources,
@@ -21,7 +21,8 @@ import {
   runLogsMetricsCorrelation,
 } from '../services/correlation/logsMetricsEngine';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { listDashboards, listDatasourcesWithHealth, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { listDashboards, saveInvestigationReport } from '../services/grafana/grafanaApi';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import { getDoctorSharedStyles } from '../styles/theme';
@@ -29,7 +30,6 @@ import {
   AppPluginSettings,
   CorrelationAlgorithmName,
   DashboardSummaryItem,
-  DatasourceHealthItem,
   DiscoveredMetricSummary,
   InvestigationReport,
   LogsMetricsCorrelationRow,
@@ -43,10 +43,6 @@ import { LlmStatusBanner } from '../components/LlmStatusBanner';
 import { SynchronizedTimelineView } from '../components/SynchronizedTimelineView';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
-const METRIC_TYPES = ['prometheus', 'mimir', 'victoriametrics', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring'];
-const LOG_TYPES = ['loki', 'elasticsearch', 'opensearch', 'splunk'];
-const TRACE_TYPES = ['tempo', 'jaeger'];
-
 interface LogsMetricsCorrelationPageProps {
   settings?: Partial<AppPluginSettings>;
 }
@@ -57,18 +53,19 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
-
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
+  const { datasources, getByCapability } = useDataSourceDiscovery(settings);
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
+  const [metricServiceField, setMetricServiceField] = useState('service');
+  const [logServiceField, setLogServiceField] = useState('');
   const [panels, setPanels] = useState<PanelSnapshot[]>([]);
 
   const [mode, setMode] = useState<'automatic' | 'advanced'>(() => {
     const qp = new URLSearchParams(location.search);
     return qp.get('customLogql') || qp.get('customPromql') ? 'advanced' : 'automatic';
   });
-  const [metricsUid, setMetricsUid] = useState('');
-  const [logsUid, setLogsUid] = useState('');
-  const [tracesUid, setTracesUid] = useState('');
+  const [manualMetricsUid, setMetricsUid] = useState<string | null>(null);
+  const [manualLogsUid, setLogsUid] = useState<string | null>(null);
+  const [manualTracesUid, setTracesUid] = useState<string | null>(null);
   const [dashboardUid, setDashboardUid] = useState(() => new URLSearchParams(location.search).get('dashboardUid') || '');
   const [panelId, setPanelId] = useState(() => new URLSearchParams(location.search).get('panelId') || 'all');
 
@@ -103,39 +100,35 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
 
   const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  const metricSources = getByCapability('metrics');
+  const logSources = getByCapability('logs');
+  const traceSources = getByCapability('traces');
+
+  const { metricsUid, logsUid, tracesUid } = useMemo(() => {
     const qp = new URLSearchParams(location.search);
-    const pProm = qp.get('dsProm') || '';
-    const pLoki = qp.get('dsLoki') || '';
+    const pProm = qp.get('dsProm') || qp.get('dsMetrics') || '';
+    const pLoki = qp.get('dsLoki') || qp.get('dsLogs') || '';
+    const preferredMetric = metricSources.find((d) => /prom|mimir/i.test(d.type)) ?? metricSources[0];
+    return {
+      metricsUid:
+        manualMetricsUid !== null
+          ? manualMetricsUid
+          : pProm && metricSources.some((d) => d.uid === pProm)
+            ? pProm
+            : preferredMetric?.uid ?? '',
+      logsUid:
+        manualLogsUid !== null
+          ? manualLogsUid
+          : pLoki && logSources.some((d) => d.uid === pLoki)
+            ? pLoki
+            : logSources[0]?.uid ?? '',
+      tracesUid: manualTracesUid !== null ? manualTracesUid : traceSources[0]?.uid ?? '',
+    };
+  }, [location.search, logSources, manualLogsUid, manualMetricsUid, manualTracesUid, metricSources, traceSources]);
 
-    void Promise.all([listDatasourcesWithHealth(false), listDashboards('', 60)]).then(([dsList, dashList]) => {
-      setDatasources(dsList);
-      setDashboards(dashList);
-      const mList = dsList.filter((d) => {
-        const lt = d.type.toLowerCase();
-        return METRIC_TYPES.some((t) => lt.includes(t)) && !LOG_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
-      });
-      const lList = dsList.filter((d) => {
-        const lt = d.type.toLowerCase();
-        return LOG_TYPES.some((t) => lt.includes(t)) && !METRIC_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
-      });
-      const tList = dsList.filter((d) => TRACE_TYPES.some((t) => d.type.toLowerCase().includes(t)));
-
-      if (pProm) {
-        setMetricsUid(pProm);
-      } else if (mList.length > 0) {
-        setMetricsUid(mList[0].uid);
-      }
-      if (pLoki) {
-        setLogsUid(pLoki);
-      } else if (lList.length > 0) {
-        setLogsUid(lList[0].uid);
-      }
-      if (tList.length > 0) {
-        setTracesUid(tList[0].uid);
-      }
-    });
-  }, [location.search]);
+  useEffect(() => {
+    void listDashboards('', 60).then(setDashboards).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!dashboardUid) {
@@ -166,8 +159,8 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     const mDs = datasources.find((d) => d.uid === metricsUid);
     const lDs = datasources.find((d) => d.uid === logsUid);
 
-    if (mDs && /prometheus|mimir|victoriametrics/i.test(mDs.type)) {
-      void discoverPrometheusMetrics(mDs.uid, fromRange, toRange).then((metrics) => {
+    if (mDs) {
+      void discoverMetricsForDatasource(mDs.uid, mDs.type, fromRange, toRange).then((metrics) => {
         if (!active) {
           return;
         }
@@ -206,18 +199,20 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
       });
     }
 
-    void discoverServicesAcrossSources(metricsUid, logsUid, fromRange, toRange, lDs?.type || 'loki')
-      .then((ctx) => {
-        if (active) {
-          setDiscoveredServices(ctx.services);
-          if (ctx.discoveredMetrics.length > 0) {
-            setDiscoveredMetrics(ctx.discoveredMetrics);
+    if (mDs || lDs) {
+      void discoverServicesAcrossSources(metricsUid, logsUid, fromRange, toRange, lDs?.type || '', mDs?.type || '')
+        .then((ctx) => {
+          if (active) {
+            setDiscoveredServices(ctx.services);
+            if (ctx.discoveredMetrics.length > 0) {
+              setDiscoveredMetrics(ctx.discoveredMetrics);
+            }
           }
-        }
-      })
-      .catch(() => {
-        // Discovery optional
-      });
+        })
+        .catch(() => {
+          // Discovery optional
+        });
+    }
     return () => {
       active = false;
     };
@@ -261,10 +256,10 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
       const res = await runLogsMetricsCorrelation({
         metricsDatasourceUid: mDs?.uid || '',
         metricsDatasourceName: mDs?.name || 'Metrics',
-        metricsDatasourceType: mDs?.type || 'prometheus',
+        metricsDatasourceType: mDs?.type || '',
         logsDatasourceUid: lDs?.uid || '',
         logsDatasourceName: lDs?.name || 'Logs',
-        logsDatasourceType: lDs?.type || 'loki',
+        logsDatasourceType: lDs?.type || '',
         tracesDatasourceUid: tDs?.uid,
         tracesDatasourceName: tDs?.name,
         tracesDatasourceType: tDs?.type,
@@ -273,6 +268,8 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
         selectedMetricName: selectedMetricName || undefined,
         logLabelName: mode === 'advanced' || selectedLogLabelValue ? selectedLogLabel || undefined : undefined,
         logLabelValue: selectedLogLabelValue || undefined,
+        metricServiceField: metricServiceField || undefined,
+        logServiceField: logServiceField || undefined,
         service,
         environment,
         namespace,
@@ -376,6 +373,8 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     redactionPolicy,
     selectedLogLabel,
     selectedLogLabelValue,
+    logServiceField,
+    metricServiceField,
     selectedMetricName,
     service,
     settings,
@@ -446,19 +445,9 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
     });
   }, [result, strengthFilter, tableSearch]);
 
-  const metricSources = datasources.filter((d) => {
-    const lt = d.type.toLowerCase();
-    return METRIC_TYPES.some((t) => lt.includes(t)) && !LOG_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
-  });
-  const logSources = datasources.filter((d) => {
-    const lt = d.type.toLowerCase();
-    return LOG_TYPES.some((t) => lt.includes(t)) && !METRIC_TYPES.some((ex) => lt.includes(ex)) && !TRACE_TYPES.some((ex) => lt.includes(ex));
-  });
-  const traceSources = datasources.filter((d) => TRACE_TYPES.some((t) => d.type.toLowerCase().includes(t)));
-
   return (
     <PluginPage
-      subTitle="Synchronized time-series correlation across cloud & on-prem hosts, lag analysis, deployment regression detection, and evidence-grounded AI synthesis"
+      subTitle="Synchronized time-series correlation across multi-capability & cross-provider sources (including same-provider OpenSearch / CloudWatch / Loki), lag analysis, and AI synthesis"
       actions={
         <Stack direction="row" gap={1}>
           <Button size="sm" variant={mode === 'automatic' ? 'primary' : 'secondary'} onClick={() => setMode('automatic')}>
@@ -614,6 +603,22 @@ export const LogsMetricsCorrelationPage: React.FC<LogsMetricsCorrelationPageProp
                 <Input width={12} value={environment} onChange={(e) => setEnvironment(e.currentTarget.value)} placeholder="env" />
                 <Input width={12} value={namespace} onChange={(e) => setNamespace(e.currentTarget.value)} placeholder="namespace" />
                 <Input width={14} value={pod} onChange={(e) => setPod(e.currentTarget.value)} placeholder="pod" />
+              </Stack>
+            </InlineField>
+            <InlineField label="Service Field Mapping (Metric ↔ Log)">
+              <Stack direction="row" gap={0.5}>
+                <Input
+                  width={14}
+                  value={metricServiceField}
+                  onChange={(e) => setMetricServiceField(e.currentTarget.value)}
+                  placeholder="metric: service"
+                />
+                <Input
+                  width={16}
+                  value={logServiceField}
+                  onChange={(e) => setLogServiceField(e.currentTarget.value)}
+                  placeholder="log: service.name / app"
+                />
               </Stack>
             </InlineField>
           </InlineFieldRow>

@@ -1,19 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Button, Combobox, InlineField, InlineFieldRow, Input, LinkButton, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { buildCorrelatedEvidence } from '../services/correlation/correlationEngine';
-import { listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { DatasourceHealthItem, EvidenceRecord, ServiceDependencyGraph } from '../types';
+import { EvidenceRecord, ServiceDependencyGraph } from '../types';
 import { ServiceDependencyGraphView } from '../components/ServiceDependencyGraphView';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
 
 export const ServiceDependencyMapPage: React.FC = () => {
   const s = useStyles2(getDoctorSharedStyles);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
-  const [traceUid, setTraceUid] = useState('');
+  const { getByCapability } = useDataSourceDiscovery();
+  const datasources = getByCapability('traces');
+  const [manualTraceUid, setTraceUid] = useState('');
+  const traceUid = manualTraceUid && datasources.some((d) => d.uid === manualTraceUid) ? manualTraceUid : datasources[0]?.uid ?? '';
   const [serviceFilter, setServiceFilter] = useState('');
   const [fromRange, setFromRange] = useState('now-1h');
   const [toRange, setToRange] = useState('now');
@@ -22,15 +24,7 @@ export const ServiceDependencyMapPage: React.FC = () => {
   const [graph, setGraph] = useState<ServiceDependencyGraph | null>(null);
   const [evidence, setEvidence] = useState<EvidenceRecord[]>([]);
 
-  useEffect(() => {
-    void listDatasourcesWithHealth(false).then((list) => {
-      const tr = list.filter((d) => /tempo|jaeger/i.test(d.type));
-      setDatasources(tr);
-      if (tr.length > 0) {
-        setTraceUid(tr[0].uid);
-      }
-    });
-  }, []);
+
 
   const loadTopology = async () => {
     const ds = datasources.find((d) => d.uid === traceUid);

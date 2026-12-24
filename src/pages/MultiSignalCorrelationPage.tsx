@@ -8,14 +8,14 @@ import { buildLogQueryForDatasource, discoverLogLabelsForDatasource, runLogsInte
 import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelligence';
 import { detectAnomaliesInFrames, getAnomalyConfig } from '../features/anomaly-detection/anomalyEngine';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { fetchFiringGrafanaAlerts, listDashboards, listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
+import { fetchFiringGrafanaAlerts, listDashboards } from '../services/grafana/grafanaApi';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
   CorrelatedIncidentGroup,
   CorrelationLink,
   DashboardSummaryItem,
-  DatasourceHealthItem,
   EvidenceRecord,
   ServiceDependencyGraph,
   UnifiedIncidentTimelineEvent,
@@ -36,11 +36,15 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
   const location = useLocation();
   const policy = settingsToRedactionPolicy(settings);
 
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const lokiSources = getByCapability('logs');
+  const tempoSources = getByCapability('traces');
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [dashboardUid, setDashboardUid] = useState(() => new URLSearchParams(location.search).get('dashboardUid') || '');
-  const [lokiUid, setLokiUid] = useState('');
-  const [tempoUid, setTempoUid] = useState('');
+  const [manualLokiUid, setLokiUid] = useState<string | null>(null);
+  const [manualTempoUid, setTempoUid] = useState<string | null>(null);
+  const lokiUid = manualLokiUid !== null ? manualLokiUid : lokiSources[0]?.uid ?? '';
+  const tempoUid = manualTempoUid !== null ? manualTempoUid : tempoSources[0]?.uid ?? '';
   const [serviceFilter, setServiceFilter] = useState(() => new URLSearchParams(location.search).get('service') || '');
   const [fromRange, setFromRange] = useState(() => new URLSearchParams(location.search).get('from') || 'now-1h');
   const [toRange, setToRange] = useState(() => new URLSearchParams(location.search).get('to') || 'now');
@@ -57,21 +61,12 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
     const qp = new URLSearchParams(location.search);
     const uid = qp.get('dashboardUid') || '';
 
-    void Promise.all([listDashboards('', 60), listDatasourcesWithHealth(false)]).then(([dList, dsList]) => {
+    void listDashboards('', 60).then((dList) => {
       setDashboards(dList);
-      setDatasources(dsList);
       if (uid) {
         setDashboardUid(uid);
       } else if (dList.length > 0) {
         setDashboardUid(dList[0].uid);
-      }
-      const l = dsList.find((d) => /loki|elastic|opensearch/i.test(d.type));
-      const tr = dsList.find((d) => /tempo|jaeger/i.test(d.type));
-      if (l) {
-        setLokiUid(l.uid);
-      }
-      if (tr) {
-        setTempoUid(tr.uid);
       }
     });
   }, [location.search]);
@@ -83,8 +78,8 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
       const snap = dashboardUid
         ? await collectDashboardSnapshot(dashboardUid, { executeQueries: true, fromOverride: fromRange, toOverride: toRange })
         : null;
-      const lokiDs = datasources.find((d) => d.uid === lokiUid);
-      const tempoDs = datasources.find((d) => d.uid === tempoUid);
+      const lokiDs = lokiSources.find((d) => d.uid === lokiUid);
+      const tempoDs = tempoSources.find((d) => d.uid === tempoUid);
 
       const logsPromise = lokiDs
         ? (async () => {
@@ -149,9 +144,6 @@ export const MultiSignalCorrelationPage: React.FC<MultiSignalCorrelationPageProp
       setRunning(false);
     }
   };
-
-  const lokiSources = datasources.filter((d) => /loki|elastic|opensearch/i.test(d.type));
-  const tempoSources = datasources.filter((d) => /tempo|jaeger/i.test(d.type));
 
   return (
     <PluginPage

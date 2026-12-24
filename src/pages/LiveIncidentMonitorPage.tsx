@@ -7,10 +7,11 @@ import { runTracesIntelligence } from '../features/traces-analysis/tracesIntelli
 import { groupCorrelatedIncidents } from '../services/correlation/incidentGrouping';
 import { buildCorrelatedEvidence } from '../services/correlation/correlationEngine';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { listDashboards, listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
+import { listDashboards } from '../services/grafana/grafanaApi';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { computeTelemetryFingerprint } from '../services/realtime/telemetryEngine';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { AppPluginSettings, CorrelatedIncidentGroup, DashboardSummaryItem, DatasourceHealthItem } from '../types';
+import { AppPluginSettings, CorrelatedIncidentGroup, DashboardSummaryItem } from '../types';
 import { settingsToRedactionPolicy } from '../utils/security';
 import { SeverityBadge } from '../components/SeverityBadge';
 
@@ -22,11 +23,15 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
   const s = useStyles2(getDoctorSharedStyles);
   const policy = settingsToRedactionPolicy(settings);
 
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const logSources = getByCapability('logs');
+  const traceSources = getByCapability('traces');
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [dashboardUid, setDashboardUid] = useState('');
-  const [lokiUid, setLokiUid] = useState('');
-  const [tempoUid, setTempoUid] = useState('');
+  const [manualLokiUid, setLokiUid] = useState<string | null>(null);
+  const [manualTempoUid, setTempoUid] = useState<string | null>(null);
+  const lokiUid = manualLokiUid !== null ? manualLokiUid : logSources[0]?.uid ?? '';
+  const tempoUid = manualTempoUid !== null ? manualTempoUid : traceSources[0]?.uid ?? '';
   const [serviceFilter, setServiceFilter] = useState('');
   const [intervalSec, setIntervalSec] = useState(30);
   const [monitorStatus, setMonitorStatus] = useState<'stopped' | 'running' | 'paused'>('stopped');
@@ -39,19 +44,10 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
   const lastFingerprintRef = useRef('');
 
   useEffect(() => {
-    void Promise.all([listDashboards('', 50), listDatasourcesWithHealth(false)]).then(([dList, dsList]) => {
+    void listDashboards('', 50).then((dList) => {
       setDashboards(dList);
-      setDatasources(dsList);
       if (dList.length > 0) {
         setDashboardUid(dList[0].uid);
-      }
-      const l = dsList.find((d) => /loki|elastic|opensearch/i.test(d.type));
-      if (l) {
-        setLokiUid(l.uid);
-      }
-      const t = dsList.find((d) => /tempo|jaeger/i.test(d.type));
-      if (t) {
-        setTempoUid(t.uid);
       }
     });
   }, []);
@@ -66,8 +62,8 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
       const snap = await collectDashboardSnapshot(dashboardUid, { executeQueries: true, fromOverride: 'now-15m', toOverride: 'now' });
       const anomalies = snap.panels.flatMap((p) => detectAnomaliesInFrames(p.frames, getAnomalyConfig(settings?.anomalySensitivity ?? 'medium', 15), p.title, p.unit));
 
-      const lokiDs = datasources.find((d) => d.uid === lokiUid);
-      const tempoDs = datasources.find((d) => d.uid === tempoUid);
+      const lokiDs = logSources.find((d) => d.uid === lokiUid);
+      const tempoDs = traceSources.find((d) => d.uid === tempoUid);
       const [logsRes, tracesRes] = await Promise.all([
         lokiDs
           ? (async () => {
@@ -107,7 +103,7 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
     } finally {
       pollingRef.current = false;
     }
-  }, [dashboardUid, datasources, lokiUid, policy, serviceFilter, settings, tempoUid]);
+  }, [dashboardUid, logSources, lokiUid, policy, serviceFilter, settings, tempoUid, traceSources]);
 
   useEffect(() => {
     if (monitorStatus !== 'running') {
@@ -146,7 +142,7 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
             <InlineField label="Logs Correlator">
               <Combobox
                 width={20}
-                options={[{ label: 'None', value: '' }, ...datasources.filter((d) => /loki|elastic|opensearch/i.test(d.type)).map((d) => ({ label: d.name, value: d.uid }))]}
+                options={[{ label: 'None', value: '' }, ...logSources.map((d) => ({ label: d.name, value: d.uid }))]}
                 value={lokiUid}
                 onChange={(opt) => setLokiUid(opt?.value || '')}
               />
@@ -154,7 +150,7 @@ export const LiveIncidentMonitorPage: React.FC<LiveIncidentMonitorPageProps> = (
             <InlineField label="Traces Correlator">
               <Combobox
                 width={20}
-                options={[{ label: 'None', value: '' }, ...datasources.filter((d) => /tempo|jaeger/i.test(d.type)).map((d) => ({ label: d.name, value: d.uid }))]}
+                options={[{ label: 'None', value: '' }, ...traceSources.map((d) => ({ label: d.name, value: d.uid }))]}
                 value={tempoUid}
                 onChange={(opt) => setTempoUid(opt?.value || '')}
               />

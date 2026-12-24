@@ -6,6 +6,7 @@ export const PLUGIN_BASE_URL = `/a/${pluginJson.id}`;
 
 export enum ROUTES {
   Overview = 'overview',
+  DataSources = 'data-sources',
   Dashboards = 'dashboards',
   Panels = 'panels',
   RCA = 'rca',
@@ -32,4 +33,5 @@ export const DEFAULT_APP_SETTINGS = {
   customRedactPatterns: [] as string[],
   anomalySensitivity: 'medium' as const,
   retentionDays: 30,
+  requireExternalAiConsent: false,
 };

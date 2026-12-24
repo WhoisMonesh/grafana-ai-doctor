@@ -230,6 +230,31 @@ export async function saveInvestigationReport(report: InvestigationReport): Prom
   }
 }
 
+export async function validateQueryInBackend(
+  dialect: string,
+  query: string
+): Promise<{
+  valid: boolean;
+  dialect: string;
+  findings: Array<{ severity: string; code: string; message: string; suggestion?: string }>;
+} | null> {
+  try {
+    const req = getBackendSrv().fetch<{
+      valid: boolean;
+      dialect: string;
+      findings: Array<{ severity: string; code: string; message: string; suggestion?: string }>;
+    }>({
+      url: `/api/plugins/${PLUGIN_ID}/resources/validate-query`,
+      method: 'POST',
+      data: { dialect, query },
+    });
+    const resp = await lastValueFrom(req);
+    return resp.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteInvestigationReport(id: string): Promise<boolean> {
   try {
     const req = getBackendSrv().fetch({

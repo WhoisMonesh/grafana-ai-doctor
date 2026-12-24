@@ -2,23 +2,26 @@ import React, { useEffect, useState } from 'react';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Badge, Button, Combobox, InlineField, InlineFieldRow, Input, Spinner, Stack, useStyles2 } from '@grafana/ui';
 import { generatePredictiveForecasts } from '../features/predictive/predictiveEngine';
-import { executePanelQueries } from '../services/datasource/datasourceService';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
+import { defaultDataSourceQueryService } from '../services/datasource/dataSourceQueryService';
 import { collectDashboardSnapshot } from '../services/dashboard/dashboardCollector';
-import { listDashboards, listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
+import { listDashboards } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
-import { AppPluginSettings, DashboardSummaryItem, DatasourceHealthItem, PredictiveForecastResult } from '../types';
+import { AppPluginSettings, DashboardSummaryItem, PredictiveForecastResult } from '../types';
 
 interface PredictiveIntelligencePageProps {
   settings?: Partial<AppPluginSettings>;
 }
 
-export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProps> = () => {
+export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const datasources = getByCapability('metrics');
   const [dashboards, setDashboards] = useState<DashboardSummaryItem[]>([]);
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
   const [sourceMode, setSourceMode] = useState<'dashboard' | 'query'>('dashboard');
   const [dashboardUid, setDashboardUid] = useState('');
-  const [dsUid, setDsUid] = useState('');
+  const [manualDsUid, setDsUid] = useState('');
+  const dsUid = manualDsUid && datasources.some((d) => d.uid === manualDsUid) ? manualDsUid : datasources[0]?.uid ?? '';
   const [customQuery, setCustomQuery] = useState('');
   const [horizonMin, setHorizonMin] = useState(180);
   const [historyRange, setHistoryRange] = useState('now-6h');
@@ -27,15 +30,10 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
   const [forecasts, setForecasts] = useState<PredictiveForecastResult[]>([]);
 
   useEffect(() => {
-    void Promise.all([listDashboards('', 60), listDatasourcesWithHealth(false)]).then(([dList, dsList]) => {
-      const metricDs = dsList.filter((d) => /prometheus|mimir|victoriametrics|influx|graphite|cloudwatch/i.test(d.type));
+    void listDashboards('', 60).then((dList) => {
       setDashboards(dList);
-      setDatasources(metricDs);
       if (dList.length > 0) {
         setDashboardUid(dList[0].uid);
-      }
-      if (metricDs.length > 0) {
-        setDsUid(metricDs[0].uid);
       }
     });
   }, []);
@@ -60,12 +58,14 @@ export const PredictiveIntelligencePage: React.FC<PredictiveIntelligencePageProp
         if (!ds || !customQuery.trim()) {
           throw new Error('Select a metric data source and enter a historical query.');
         }
-        const out = await executePanelQueries(
-          [{ refId: 'F', datasourceUid: ds.uid, datasourceType: ds.type, rawExpr: customQuery.trim() }],
-          ds.uid,
-          historyRange,
-          'now'
-        );
+        const out = await defaultDataSourceQueryService.executeQuery({
+          datasourceUid: ds.uid,
+          datasourceType: ds.type,
+          capability: 'metrics',
+          expression: customQuery.trim(),
+          from: historyRange,
+          to: 'now',
+        });
         if (out.status === 'error') {
           throw new Error(out.errors.join('; ') || 'Forecast query failed.');
         }

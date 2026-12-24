@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -14,19 +15,18 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { PLUGIN_BASE_URL, ROUTES } from '../constants';
+import { useDataSourceDiscovery } from '../hooks/useDataSourceDiscovery';
 import { useDiagnosticStream } from '../hooks/useDiagnosticStream';
 import { useLlmAndMcpStatus } from '../hooks/useLlmAndMcpStatus';
 import {
-  discoverPrometheusMetrics,
+  discoverMetricsForDatasource,
   evaluateGoldenSignalsAndSlo,
   runAdhocMetricQuery,
   runMetricsIntelligence,
 } from '../features/metrics-analysis/metricsIntelligence';
-import { listDatasourcesWithHealth } from '../services/grafana/grafanaApi';
 import { getDoctorSharedStyles } from '../styles/theme';
 import {
   AppPluginSettings,
-  DatasourceHealthItem,
   DiscoveredMetricSummary,
   GoldenSignalsSummary,
   MetricsAnalysisResult,
@@ -36,10 +36,8 @@ import {
 import { settingsToRedactionPolicy } from '../utils/security';
 import { DiagnosticResultView } from '../components/DiagnosticResultView';
 import { LlmStatusBanner } from '../components/LlmStatusBanner';
+import { NativeQueryEditor } from '../components/NativeQueryEditor';
 import { TimeRangeSelector } from '../components/TimeRangeSelector';
-
-const METRIC_DS_TYPES = ['prometheus', 'mimir', 'victoriametrics', 'influx', 'graphite', 'cloudwatch', 'azure', 'stackdriver', 'cloud-monitoring', 'testdata'];
-const EXCLUDED_NON_METRIC_TYPES = ['loki', 'tempo', 'jaeger', 'zipkin', 'elasticsearch', 'opensearch'];
 
 interface MetricsIntelligencePageProps {
   settings?: Partial<AppPluginSettings>;
@@ -47,11 +45,14 @@ interface MetricsIntelligencePageProps {
 
 export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = ({ settings }) => {
   const s = useStyles2(getDoctorSharedStyles);
+  const location = useLocation();
   const redactionPolicy = settingsToRedactionPolicy(settings);
   const status = useLlmAndMcpStatus(settings?.enableMcp ?? true);
   const { state: streamState, startStream, cancel } = useDiagnosticStream();
-  const [datasources, setDatasources] = useState<DatasourceHealthItem[]>([]);
-  const [selectedUid, setSelectedUid] = useState('');
+  const { getByCapability } = useDataSourceDiscovery(settings);
+  const datasources = getByCapability('metrics');
+  const [manualUid, setSelectedUid] = useState('');
+  const [showNativeEditor, setShowNativeEditor] = useState(false);
   const [preloadedMetrics, setPreloadedMetrics] = useState<DiscoveredMetricSummary[]>([]);
   const [selectedMetricName, setSelectedMetricName] = useState('');
   const [fromRange, setFromRange] = useState('now-1h');
@@ -68,22 +69,14 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
   const [sloTarget, setSloTarget] = useState('99.9');
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
 
-  useEffect(() => {
-    void listDatasourcesWithHealth(false).then((list) => {
-      const filtered = list.filter((d) => {
-        const lower = d.type.toLowerCase();
-        return (
-          METRIC_DS_TYPES.some((t) => lower.includes(t)) &&
-          !EXCLUDED_NON_METRIC_TYPES.some((ex) => lower.includes(ex))
-        );
-      });
-      setDatasources(filtered);
-      if (filtered.length > 0) {
-        const preferred = filtered.find((d) => /prom|mimir/i.test(d.type)) ?? filtered[0];
-        setSelectedUid(preferred.uid);
-      }
-    });
-  }, []);
+  const qpDsUid = new URLSearchParams(location.search).get('dsUid') || '';
+  const preferredDs = datasources.find((d) => /prom|mimir/i.test(d.type)) ?? datasources[0];
+  const selectedUid =
+    manualUid && datasources.some((d) => d.uid === manualUid)
+      ? manualUid
+      : qpDsUid && datasources.some((d) => d.uid === qpDsUid)
+        ? qpDsUid
+        : preferredDs?.uid ?? '';
 
   // Automatically discover metrics & run initial diagnostic population whenever a Metric Data Source is selected
   useEffect(() => {
@@ -92,18 +85,15 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
       return;
     }
     let active = true;
-    const isPromLike = /prometheus|mimir|victoriametrics/i.test(ds.type);
-    if (isPromLike) {
-      void discoverPrometheusMetrics(ds.uid, fromRange, toRange).then((metrics) => {
-        if (!active) {
-          return;
-        }
-        setPreloadedMetrics(metrics);
-        if (metrics.length > 0) {
-          setSelectedMetricName((prev) => (prev && metrics.some((m) => m.name === prev) ? prev : metrics[0].name));
-        }
-      });
-    }
+    void discoverMetricsForDatasource(ds.uid, ds.type, fromRange, toRange).then((metrics) => {
+      if (!active) {
+        return;
+      }
+      setPreloadedMetrics(metrics);
+      if (metrics.length > 0) {
+        setSelectedMetricName((prev) => (prev && metrics.some((m) => m.name === prev) ? prev : metrics[0].name));
+      }
+    });
     void Promise.all([
       runMetricsIntelligence(ds.uid, ds.name, ds.type, fromRange, toRange),
       evaluateGoldenSignalsAndSlo(ds.uid, ds.type, {
@@ -130,7 +120,7 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
     };
   }, [datasources, fromRange, selectedUid, sloTarget, toRange]);
 
-  const analyzeMetrics = useCallback(async () => {
+  const analyzeMetrics = async () => {
     const ds = datasources.find((d) => d.uid === selectedUid);
     if (!ds) {
       return;
@@ -206,7 +196,7 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
     } finally {
       setRunning(false);
     }
-  }, [datasources, fromRange, redactionPolicy, selectedUid, settings, sloTarget, startStream, status.llm, toRange]);
+  };
 
   const evaluateAdhoc = async () => {
     const ds = datasources.find((d) => d.uid === selectedUid);
@@ -305,15 +295,33 @@ export const MetricsIntelligencePage: React.FC<MetricsIntelligencePageProps> = (
               </Button>
             )}
             {selectedUid && (
-              <LinkButton
-                icon="link"
-                variant="secondary"
-                href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsProm=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
-              >
-                Correlate with Logs
-              </LinkButton>
+              <>
+                <Button size="sm" variant="secondary" icon="edit" onClick={() => setShowNativeEditor((v) => !v)}>
+                  {showNativeEditor ? 'Hide Native Query Editor' : 'Open Native Query Editor'}
+                </Button>
+                <LinkButton
+                  icon="link"
+                  variant="secondary"
+                  href={`${PLUGIN_BASE_URL}/${ROUTES.LogsMetricsCorrelation}?dsProm=${encodeURIComponent(selectedUid)}&from=${encodeURIComponent(fromRange)}&to=${encodeURIComponent(toRange)}`}
+                >
+                  Correlate with Logs
+                </LinkButton>
+              </>
             )}
           </InlineFieldRow>
+
+          {showNativeEditor && (
+            <div style={{ marginTop: 12 }}>
+              <NativeQueryEditor
+                datasource={datasources.find((d) => d.uid === selectedUid)}
+                capability="metrics"
+                from={fromRange}
+                to={toRange}
+                initialExpression={customQuery}
+                onExpressionChange={(expr) => setCustomQuery(expr)}
+              />
+            </div>
+          )}
 
           <InlineFieldRow>
             <InlineField label="Ad-hoc PromQL / Metric Query" grow>
