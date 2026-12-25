@@ -98,6 +98,7 @@ jobs:
 
       - name: Sign plugin
         run: npm run sign
+        continue-on-error: true
         if: ${{ env.GRAFANA_ACCESS_POLICY_TOKEN != '' }}
 
       - name: Get plugin metadata

@@ -23,4 +23,6 @@ jobs:
         with:
           go-version: '1.27.5'
           node-version: '24'
-          policy_token: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
+          # Enable once Grafana Catalog approves Community signing for shortpiranha1554-aidoctor-app
+          # (pre-approval signing requests return 403 Forbidden):
+          # policy_token: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
